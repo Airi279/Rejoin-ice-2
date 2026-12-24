@@ -2133,6 +2133,19 @@ export default function App() {
                   className="w-full h-[46px] rounded-xl bg-[#160D09] border border-[#C68B59]/40 px-3 font-mono text-[12px] text-[#FFF8E7] placeholder:text-[#A68974] focus:outline-none focus:border-[#E09145]"
                 />
 
+                <div className="space-y-1.5">
+                  <div className="text-[13px] font-semibold text-[#E09145]">
+                    สคริปต์ฟาร์ม (Custom Lua Script)
+                  </div>
+                  <textarea
+                    value={customScript}
+                    onChange={(e) => setCustomScript(e.target.value)}
+                    rows={4}
+                    placeholder="-- วางสคริปต์ที่ต้องการส่งให้เครื่องคลาวด์ทุกเครื่อง"
+                    className="w-full rounded-xl bg-[#160D09] border border-[#C68B59]/40 p-3 font-mono text-[11px] text-[#FFF8E7] placeholder:text-[#A68974] focus:outline-none focus:border-[#E09145]"
+                  />
+                </div>
+
                 <hr className="border-[#C68B59]/20" />
                 <SliderRow label="รอบการเช็กสถานะ" value={checkInterval} min={3} max={120} onChange={setCheckInterval} />
                 <hr className="border-[#C68B59]/20" />
@@ -2350,19 +2363,6 @@ export default function App() {
                 </div>
 
                 <hr className="border-[#C68B59]/20" />
-
-                <div className="space-y-1.5">
-                  <div className="text-[13px] font-semibold text-[#E09145]">
-                    สคริปต์ฟาร์ม (Custom Lua Script)
-                  </div>
-                  <textarea
-                    value={customScript}
-                    onChange={(e) => setCustomScript(e.target.value)}
-                    rows={4}
-                    placeholder="-- วางสคริปต์ที่ต้องการส่งให้เครื่องคลาวด์ทุกเครื่อง"
-                    className="w-full rounded-xl bg-[#160D09] border border-[#C68B59]/40 p-3 font-mono text-[11px] text-[#FFF8E7] placeholder:text-[#A68974] focus:outline-none focus:border-[#E09145]"
-                  />
-                </div>
 
                 <button
                   type="button"

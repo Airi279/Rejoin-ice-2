@@ -298,6 +298,34 @@ fun MasterSettingsScreen(
                                 .testTag("remote_vip_link_input")
                         )
 
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "สคริปต์ฟาร์ม (Custom Lua Script)",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = CyanSecondary
+                            )
+                            OutlinedTextField(
+                                value = customScriptDraft,
+                                onValueChange = { customScriptDraft = it },
+                                placeholder = {
+                                    Text(
+                                        "-- วางสคริปต์ที่ต้องการส่งให้เครื่องคลาวด์ทุกเครื่อง",
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily)
+                                    )
+                                },
+                                textStyle = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = MonoFontFamily,
+                                    fontSize = 11.sp,
+                                    lineHeight = 16.sp
+                                ),
+                                minLines = 5,
+                                maxLines = 10,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("remote_custom_script_input")
+                            )
+                        }
+
                         HorizontalDivider(color = OutlineSubtle.copy(alpha = 0.45f))
 
                         RemoteSliderRow(
@@ -582,34 +610,6 @@ fun MasterSettingsScreen(
                         )
 
                         HorizontalDivider(color = OutlineSubtle.copy(alpha = 0.45f))
-
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = "สคริปต์ฟาร์ม (Custom Lua Script)",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = CyanSecondary
-                            )
-                            OutlinedTextField(
-                                value = customScriptDraft,
-                                onValueChange = { customScriptDraft = it },
-                                placeholder = {
-                                    Text(
-                                        "-- วางสคริปต์ที่ต้องการส่งให้เครื่องคลาวด์ทุกเครื่อง",
-                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily)
-                                    )
-                                },
-                                textStyle = MaterialTheme.typography.bodySmall.copy(
-                                    fontFamily = MonoFontFamily,
-                                    fontSize = 11.sp,
-                                    lineHeight = 16.sp
-                                ),
-                                minLines = 5,
-                                maxLines = 10,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("remote_custom_script_input")
-                            )
-                        }
 
                         CaramelPillButton(
                             text = "อัปเดตการตั้งค่าไปยังคลาวด์ทุกเครื่อง",
