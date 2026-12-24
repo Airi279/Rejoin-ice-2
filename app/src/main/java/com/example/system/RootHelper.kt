@@ -1570,13 +1570,21 @@ object RootHelper {
     }
 
     /**
-     * Gently asks running clone processes to release unused memory caches without killing them.
+     * Periodically drops Linux pagecache/dentries/inodes without killing any user apps.
+     */
+    suspend fun dropLinuxCaches(): Boolean = withContext(Dispatchers.IO) {
+        val cmd = "sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true"
+        runSuCommand(cmd, timeoutSec = 6L).exitCode == 0
+    }
+
+    /**
+     * Asks running clone processes to aggressively release unused memory caches without killing them.
      */
     suspend fun trimCloneMemory(packages: List<String>): Int = withContext(Dispatchers.IO) {
         val valid = packages.filter { isValidPackageName(it) }.distinct()
         if (valid.isEmpty()) return@withContext 0
         val script = valid.joinToString("; ") { pkg ->
-            "am send-trim-memory $pkg RUNNING_LOW 2>/dev/null || true"
+            "am send-trim-memory $pkg RUNNING_CRITICAL 2>/dev/null || true"
         }
         val res = runSuCommand(script, timeoutSec = 8L)
         if (res.exitCode == 0) valid.size else 0
@@ -1598,7 +1606,7 @@ object RootHelper {
             cmds.add("settings put global transition_animation_scale 0 2>/dev/null || true")
             cmds.add("settings put global animator_duration_scale 0 2>/dev/null || true")
         }
-        if (scaleDisplay) {
+        if (scaleDisplay && scalePercent < 100) {
             val sizeRes = runSuCommand("wm size", timeoutSec = 4L)
             val densRes = runSuCommand("wm density", timeoutSec = 4L)
             val physSizeMatch = Regex("""Physical size:\s*(\d+)x(\d+)""").find(sizeRes.output)
@@ -1607,7 +1615,7 @@ object RootHelper {
                 val w = physSizeMatch.groupValues[1].toIntOrNull() ?: 0
                 val h = physSizeMatch.groupValues[2].toIntOrNull() ?: 0
                 if (w >= 720 && h >= 720) {
-                    val requestedScale = scalePercent.coerceIn(30, 90) / 100.0
+                    val requestedScale = scalePercent.coerceIn(30, 100) / 100.0
                     val minW = if (w < h) 320.0 else 420.0
                     val minH = if (h < w) 280.0 else 420.0
                     val physD = physDensMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
@@ -1694,7 +1702,7 @@ object RootHelper {
      * Applies both reversible Ultra Low system optimizations via Root.
      */
     suspend fun applyUltraLowSystemTweaks(): Boolean =
-        applySystemTweaks(disableAnimations = true, scaleDisplay = true, scalePercent = 50)
+        applySystemTweaks(disableAnimations = true, scaleDisplay = false, scalePercent = 100)
 
     /**
      * Restores original display size, density, refresh rate, rotation, and Android animation scales.

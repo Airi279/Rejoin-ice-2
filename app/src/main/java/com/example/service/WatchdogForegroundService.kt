@@ -147,11 +147,13 @@ class WatchdogForegroundService : Service() {
     private var displayTweaksApplied = false
     private var refreshRateApplied = false
     private var landscapeLockedByWatchdog = false
-    private var appliedScalePercent = 50
+    private var appliedScalePercent = 100
     private var cacheClearedForOpt = false
     private var bgAppsKilledForOpt = false
+    private var lastDropCachesMs = 0L
+    private val dropCachesIntervalMs = 5 * 60_000L
     private var lastTrimMemMs = 0L
-    private val trimMemIntervalMs = 5 * 60_000L
+    private val trimMemIntervalMs = 2 * 60_000L
     private var activeLaunchPackages: Set<String>? = null
     private val lastKeyRequestPushMs = mutableMapOf<String, Long>()
     private val keyRequestThrottleMs = 60_000L
@@ -529,25 +531,32 @@ class WatchdogForegroundService : Service() {
                     cacheClearedForOpt = false
                 }
 
+                val nowMs = System.currentTimeMillis()
                 if (rooted && settings.optKillBackgroundApps && !bgAppsKilledForOpt) {
                     val ok = RootHelper.killBackgroundAndDropCaches()
                     bgAppsKilledForOpt = true
+                    lastDropCachesMs = nowMs
                     WatchdogRuntimeHub.addLog(
                         "OPT",
                         if (ok) "ปิดแอปเบื้องหลังและล้างแคช Linux แล้ว (am kill-all + drop_caches)"
                         else "ส่งคำสั่งปิดแอปเบื้องหลังแล้ว (บางคำสั่งถูกระบบข้าม)",
                         isError = !ok
                     )
+                } else if (rooted && settings.optKillBackgroundApps && (nowMs - lastDropCachesMs >= dropCachesIntervalMs)) {
+                    lastDropCachesMs = nowMs
+                    if (RootHelper.dropLinuxCaches()) {
+                        WatchdogRuntimeHub.addLog("OPT", "ล้างแคช Linux ตามรอบแล้ว (drop_caches ทุก 5 นาที)")
+                    }
                 } else if (!settings.optKillBackgroundApps) {
                     bgAppsKilledForOpt = false
+                    lastDropCachesMs = 0L
                 }
 
-                val nowMs = System.currentTimeMillis()
                 if (rooted && settings.optTrimCloneMemory && (nowMs - lastTrimMemMs >= trimMemIntervalMs)) {
                     val trimmed = RootHelper.trimCloneMemory(accounts.map { it.packageName })
                     lastTrimMemMs = nowMs
                     if (trimmed > 0) {
-                        WatchdogRuntimeHub.addLog("OPT", "สะกิดคืนแรมตัวโคลนแล้ว ($trimmed จอ • RUNNING_LOW)")
+                        WatchdogRuntimeHub.addLog("OPT", "สะกิดคืนแรมตัวโคลนแล้ว ($trimmed จอ • RUNNING_CRITICAL)")
                     }
                 }
 
@@ -561,16 +570,17 @@ class WatchdogForegroundService : Service() {
                     WatchdogRuntimeHub.addLog("OPT", "คืนค่าอนิเมชันระบบ Android เดิมแล้ว")
                 }
 
-                if (rooted && settings.optScaleDisplay && (!displayTweaksApplied || appliedScalePercent != settings.optScaleDisplayPercent)) {
-                    val pct = settings.optScaleDisplayPercent.coerceIn(30, 90)
+                if (rooted && settings.optScaleDisplay && settings.optScaleDisplayPercent < 100 && (!displayTweaksApplied || appliedScalePercent != settings.optScaleDisplayPercent)) {
+                    val pct = settings.optScaleDisplayPercent.coerceIn(30, 100)
                     RootHelper.applySystemTweaks(disableAnimations = false, scaleDisplay = true, scalePercent = pct)
                     displayTweaksApplied = true
                     appliedScalePercent = pct
                     WatchdogRuntimeHub.addLog("OPT", "ลดความละเอียดหน้าจอลง ~${pct}% แล้ว")
-                } else if (rooted && !settings.optScaleDisplay && displayTweaksApplied) {
+                } else if (rooted && (!settings.optScaleDisplay || settings.optScaleDisplayPercent >= 100) && displayTweaksApplied) {
                     RootHelper.restoreDisplaySize()
                     displayTweaksApplied = false
-                    WatchdogRuntimeHub.addLog("OPT", "คืนค่าขนาดหน้าจอเดิมแล้ว")
+                    appliedScalePercent = 100
+                    WatchdogRuntimeHub.addLog("OPT", "คืนค่าขนาดหน้าจอเดิมแล้ว (100%)")
                 }
 
                 if (rooted && settings.optLockRefreshRate && !refreshRateApplied) {
@@ -690,6 +700,7 @@ class WatchdogForegroundService : Service() {
         landscapeLockedByWatchdog = false
         cacheClearedForOpt = false
         bgAppsKilledForOpt = false
+        lastDropCachesMs = 0L
         lastTrimMemMs = 0L
         activeLaunchPackages = null
         if (needRestoreDisplay || needRestoreAnim || needRestoreRefresh || needRestoreRotation) {
@@ -759,20 +770,24 @@ class WatchdogForegroundService : Service() {
             (procRunning && lastLaunch == 0L && (now - firstSeenMs) <= timeoutMs)
         val hasCapturedKeyLink = WatchdogRuntimeHub.getSentKeyLink(pkg).isNotBlank()
 
+        val needImmediateMissingCookieCheck =
+            !hbFresh && rooted && account.activeVaultEntryId.isBlank()
+
         val resolvedStatus = when {
             hbFresh -> CloneStatus.IN_GAME
             hasCapturedKeyLink && procRunning -> CloneStatus.KEY_REQUIRED
             else -> when (settings.checkMethod) {
                 CheckMethod.HEARTBEAT -> when {
-                    inGracePeriod -> CloneStatus.WAITING
+                    inGracePeriod && !needImmediateMissingCookieCheck -> CloneStatus.WAITING
                     rooted && RootHelper.isProcessRunning(pkg) ->
                         classifyStalledClone(account, launchedPastTimeout, fallbackWhenHealthy = CloneStatus.WAITING)
+                    inGracePeriod -> CloneStatus.WAITING
                     else -> CloneStatus.DISCONNECTED
                 }
 
                 CheckMethod.PROCESS -> when {
                     procRunning -> {
-                        if (launchedPastTimeout && rooted) {
+                        if ((launchedPastTimeout || needImmediateMissingCookieCheck) && rooted) {
                             classifyStalledClone(account, launchedPastTimeout = true, fallbackWhenHealthy = CloneStatus.IN_GAME)
                         } else {
                             CloneStatus.IN_GAME
@@ -783,7 +798,7 @@ class WatchdogForegroundService : Service() {
                 }
 
                 CheckMethod.HYBRID -> when {
-                    procRunning && !inGracePeriod -> {
+                    procRunning && (!inGracePeriod || needImmediateMissingCookieCheck) -> {
                         if (rooted) {
                             classifyStalledClone(account, launchedPastTimeout, fallbackWhenHealthy = CloneStatus.WAITING)
                         } else {
@@ -843,16 +858,12 @@ class WatchdogForegroundService : Service() {
         val result = CookieValidator.checkPackage(applicationContext, pkg)
         val (status, logMessage, isError) = when {
             result.cookieMissing -> {
-                if (launchedPastTimeout) {
-                    lastInvalidTargetCategory[pkg] = VaultCategory.NEED_VERIFY
-                    Triple(
-                        CloneStatus.NEED_VERIFY,
-                        "ไม่พบคุกกี้ .ROBLOSECURITY หลังเกินเวลา -> จัดเป็นติดยืนยันตัวตน",
-                        true
-                    )
-                } else {
-                    Triple(CloneStatus.WAITING, "", false)
-                }
+                lastInvalidTargetCategory[pkg] = VaultCategory.NEED_VERIFY
+                Triple(
+                    CloneStatus.NEED_VERIFY,
+                    "ไม่พบคุกกี้ .ROBLOSECURITY -> นับเป็นจอว่าง/พร้อมขอคุกกี้ใหม่",
+                    true
+                )
             }
             result.validity == CookieValidity.INVALID_OR_LOCKED -> {
                 val targetCategory = if (result.isPermanentInvalid) {
@@ -1058,7 +1069,7 @@ class WatchdogForegroundService : Service() {
                             optClearCache = remoteCfg.optClearCache,
                             optDisableAnimations = remoteCfg.optDisableAnimations,
                             optScaleDisplay = remoteCfg.optScaleDisplay,
-                            optScaleDisplayPercent = remoteCfg.optScaleDisplayPercent.coerceIn(30, 90),
+                            optScaleDisplayPercent = remoteCfg.optScaleDisplayPercent.coerceIn(30, 100),
                             optLightWatchdog = remoteCfg.optLightWatchdog,
                             optStripTexturesAndClothing = remoteCfg.optStripTexturesAndClothing,
                             optStripWorldLighting = remoteCfg.optStripWorldLighting,
@@ -1625,6 +1636,9 @@ class WatchdogForegroundService : Service() {
         }
         CookieValidator.invalidate(targetAcc.packageName)
         lastCookieLogKey.remove(targetAcc.packageName)
+        lastCookieCheckMs.remove(targetAcc.packageName)
+        lastCookieCheckResult.remove(targetAcc.packageName)
+        lastInvalidTargetCategory.remove(targetAcc.packageName)
         AutoexecInstaller.ensureInstalledForPackage(
             packageName = targetAcc.packageName,
             autoLowGraphics = settings.autoLowGraphics,

@@ -209,8 +209,8 @@ export default function App() {
   const [optKillBgApps, setOptKillBgApps] = useState(true);
   const [optTrimCloneMem, setOptTrimCloneMem] = useState(true);
   const [optDisableAnimations, setOptDisableAnimations] = useState(true);
-  const [optScaleDisplay, setOptScaleDisplay] = useState(true);
-  const [optScaleDisplayPercent, setOptScaleDisplayPercent] = useState(50);
+  const [optScaleDisplay, setOptScaleDisplay] = useState(false);
+  const [optScaleDisplayPercent, setOptScaleDisplayPercent] = useState(100);
   const [optDisableOverlayPulse, setOptDisableOverlayPulse] = useState(true);
   const [optSlowOverlayStats, setOptSlowOverlayStats] = useState(true);
   const [optSlowHeartbeat, setOptSlowHeartbeat] = useState(true);
@@ -1287,13 +1287,13 @@ export default function App() {
 
                       {([
                         ['potato', 'Potato Mode (ลดวัสดุ/ปิดเงา/เอฟเฟกต์)', 'SmoothPlastic และปิด Decal/Texture/Particle', optPotatoMode, setOptPotatoMode],
-                        ['gc', 'ล้างแรม Lua อัตโนมัติ (collectgarbage)', 'คืนหน่วยความจำที่ไม่ได้ใช้ทุก 60 วินาที', optPeriodicGc, setOptPeriodicGc],
+                        ['gc', 'ล้างแรม Lua อัตโนมัติ (collectgarbage)', 'คืนหน่วยความจำที่ไม่ได้ใช้ทุก 30 วินาที', optPeriodicGc, setOptPeriodicGc],
                         ['stripTextures', 'ล้างเทกซ์เจอร์ & เสื้อผ้า/ของประดับ + ปิดเสียงในแมพ (Lua)', 'ล้าง TextureID, ลบ Shirt/Pants/Accessory และหยุดเสียง Sound', optStripTextures, setOptStripTextures],
                         ['stripWorld', 'ลบ Sky/Atmosphere/Clouds + ปิดหญ้า/น้ำ (Lua)', 'บังคับ Compatibility, Brightness 0 (วนลูปแบบหน่วงจังหวะกันค้าง)', optStripWorld, setOptStripWorld],
                         ['compact', 'หน้าต่างเล็กสุดเรียงชิดกัน (0px, 60×36)', 'ย่อทุกจอเล็กสุด 60×36 px เรียงชิดมุมซ้ายบน (ปิดเพื่อขยายเต็มจอ)', optCompactWindows, setOptCompactWindows],
                         ['clearCache', 'ล้างแคชตัวโคลนอัตโนมัติ (Root)', 'ลบเฉพาะ cache/code_cache/logs/http ไม่แตะคุกกี้หรือสคริปต์', optClearCache, setOptClearCache],
-                        ['killBgApps', 'ปิดแอปเบื้องหลัง & เคลียร์แคช Linux (Root)', 'สั่ง am kill-all และ echo 3 > drop_caches ตอนเริ่มเฝ้าดู', optKillBgApps, setOptKillBgApps],
-                        ['trimCloneMem', 'สะกิดตัวโคลนคืนแรมอัตโนมัติ (Root)', 'ส่ง am send-trim-memory RUNNING_LOW ทุก 5 นาที', optTrimCloneMem, setOptTrimCloneMem],
+                        ['killBgApps', 'ปิดแอปเบื้องหลัง & เคลียร์แคช Linux (Root)', 'สั่ง am kill-all ตอนเริ่ม และ echo 3 > drop_caches ทุก 5 นาที', optKillBgApps, setOptKillBgApps],
+                        ['trimCloneMem', 'สะกิดตัวโคลนคืนแรมอัตโนมัติ (Root)', 'ส่ง am send-trim-memory RUNNING_CRITICAL ทุก 2 นาที', optTrimCloneMem, setOptTrimCloneMem],
                         ['animations', 'ปิดอนิเมชันระบบ Android (Root)', 'ตั้งค่า scale อนิเมชันหน้าต่างเป็น 0', optDisableAnimations, setOptDisableAnimations],
                         ['scaleDisplay', `ลดความละเอียดหน้าจอ (เหลือ ~${optScaleDisplayPercent}%) (Root)`, 'คำนวณจากขนาดจอจริงอัตโนมัติ (คงสัดส่วนเดิม + ปรับ density ให้พอดี)', optScaleDisplay, setOptScaleDisplay],
                         ['disableOverlayPulse', 'ปิดอนิเมชันกระพริบจุดบนแถบลอย', 'ลดการใช้ CPU วาด UI ต่อเนื่องของแถบสถานะ Ice Cream', optDisableOverlayPulse, setOptDisableOverlayPulse],
@@ -1357,7 +1357,7 @@ export default function App() {
                           </div>
                           {key === 'scaleDisplay' && (
                             <div className="flex flex-wrap gap-1.5">
-                              {[30, 40, 50, 65, 75].map((pct) => (
+                              {[30, 40, 50, 65, 75, 100].map((pct) => (
                                 <button
                                   key={pct}
                                   type="button"
@@ -2269,13 +2269,13 @@ export default function App() {
 
                   {([
                     ['potato', 'Potato Mode (ลดวัสดุ/ปิดเงา/เอฟเฟกต์)', 'SmoothPlastic และปิด Decal/Texture/Particle', optPotatoMode, setOptPotatoMode],
-                    ['gc', 'ล้างแรม Lua อัตโนมัติ (collectgarbage)', 'คืนหน่วยความจำที่ไม่ได้ใช้ทุก 60 วินาที', optPeriodicGc, setOptPeriodicGc],
+                    ['gc', 'ล้างแรม Lua อัตโนมัติ (collectgarbage)', 'คืนหน่วยความจำที่ไม่ได้ใช้ทุก 30 วินาที', optPeriodicGc, setOptPeriodicGc],
                     ['stripTextures', 'ล้างเทกซ์เจอร์ & เสื้อผ้า/ของประดับ + ปิดเสียงในแมพ (Lua)', 'ล้าง TextureID, ลบ Shirt/Pants/Accessory และหยุดเสียง Sound', optStripTextures, setOptStripTextures],
                     ['stripWorld', 'ลบ Sky/Atmosphere/Clouds + ปิดหญ้า/น้ำ (Lua)', 'บังคับ Compatibility, Brightness 0 และลดเอฟเฟกต์ Lighting/Terrain', optStripWorld, setOptStripWorld],
                     ['compact', 'หน้าต่างเล็กสุดเรียงชิดกัน (0px, 60×36)', 'ย่อทุกจอเล็กสุด 60×36 px เรียงชิดมุมซ้ายบน (ปิดเพื่อขยายเต็มจอ)', optCompactWindows, setOptCompactWindows],
                     ['clearCache', 'ล้างแคชตัวโคลนอัตโนมัติ (Root)', 'ลบเฉพาะ cache/code_cache/logs/http ไม่แตะคุกกี้หรือสคริปต์', optClearCache, setOptClearCache],
-                    ['killBgApps', 'ปิดแอปเบื้องหลัง & เคลียร์แคช Linux (Root)', 'สั่ง am kill-all และ echo 3 > drop_caches ตอนเริ่มเฝ้าดู', optKillBgApps, setOptKillBgApps],
-                    ['trimCloneMem', 'สะกิดตัวโคลนคืนแรมอัตโนมัติ (Root)', 'ส่ง am send-trim-memory RUNNING_LOW ทุก 5 นาที', optTrimCloneMem, setOptTrimCloneMem],
+                    ['killBgApps', 'ปิดแอปเบื้องหลัง & เคลียร์แคช Linux (Root)', 'สั่ง am kill-all ตอนเริ่ม และ echo 3 > drop_caches ทุก 5 นาที', optKillBgApps, setOptKillBgApps],
+                    ['trimCloneMem', 'สะกิดตัวโคลนคืนแรมอัตโนมัติ (Root)', 'ส่ง am send-trim-memory RUNNING_CRITICAL ทุก 2 นาที', optTrimCloneMem, setOptTrimCloneMem],
                     ['animations', 'ปิดอนิเมชันระบบ Android (Root)', 'ตั้งค่า scale อนิเมชันหน้าต่างเป็น 0', optDisableAnimations, setOptDisableAnimations],
                     ['scaleDisplay', `ลดความละเอียดหน้าจอ (เหลือ ~${optScaleDisplayPercent}%) (Root)`, 'คำนวณจากขนาดจอจริงอัตโนมัติ (คงสัดส่วนเดิม + ปรับ density ให้พอดี)', optScaleDisplay, setOptScaleDisplay],
                     ['disableOverlayPulse', 'ปิดอนิเมชันกระพริบจุดบนแถบลอย', 'ลดการใช้ CPU วาด UI ต่อเนื่องของแถบสถานะ Ice Cream', optDisableOverlayPulse, setOptDisableOverlayPulse],
@@ -2339,7 +2339,7 @@ export default function App() {
                       </div>
                       {key === 'scaleDisplay' && (
                         <div className="flex flex-wrap gap-1.5">
-                          {[30, 40, 50, 65, 75].map((pct) => (
+                          {[30, 40, 50, 65, 75, 100].map((pct) => (
                             <button
                               key={`master_pct_${pct}`}
                               type="button"

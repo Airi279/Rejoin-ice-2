@@ -247,7 +247,7 @@ object AutoexecInstaller {
                 }
                 if (periodicGc) {
                     appendLine("            task.spawn(function()")
-                    appendLine("                while task.wait(60) do")
+                    appendLine("                while task.wait(30) do")
                     appendLine("                    pcall(function() collectgarbage(\"collect\") end)")
                     appendLine("                end")
                     appendLine("            end)")

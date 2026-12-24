@@ -797,7 +797,7 @@ fun SettingsScreen(
                             HorizontalDivider(color = OutlineSubtle.copy(alpha = 0.35f))
                             ToggleOptionRow(
                                 title = "ล้างแรม Lua อัตโนมัติ (collectgarbage)",
-                                subtitle = "คืนหน่วยความจำที่ไม่ได้ใช้ทุก 60 วินาที",
+                                subtitle = "คืนหน่วยความจำที่ไม่ได้ใช้ทุก 30 วินาที",
                                 checked = settings.optPeriodicGc,
                                 onCheckedChange = { onUpdateResourceOption("gc", it) },
                                 testTag = "toggle_opt_gc"
@@ -837,7 +837,7 @@ fun SettingsScreen(
                             HorizontalDivider(color = OutlineSubtle.copy(alpha = 0.35f))
                             ToggleOptionRow(
                                 title = "ปิดแอปเบื้องหลัง & เคลียร์แคช Linux (Root)",
-                                subtitle = "สั่ง am kill-all และ echo 3 > drop_caches ตอนเริ่มเฝ้าดู",
+                                subtitle = "สั่ง am kill-all ตอนเริ่ม และ echo 3 > drop_caches ทุก 5 นาที",
                                 checked = settings.optKillBackgroundApps,
                                 onCheckedChange = { onUpdateResourceOption("killBgApps", it) },
                                 testTag = "toggle_opt_kill_bg_apps"
@@ -845,7 +845,7 @@ fun SettingsScreen(
                             HorizontalDivider(color = OutlineSubtle.copy(alpha = 0.35f))
                             ToggleOptionRow(
                                 title = "สะกิดตัวโคลนคืนแรมอัตโนมัติ (Root)",
-                                subtitle = "ส่ง am send-trim-memory RUNNING_LOW ทุก 5 นาที",
+                                subtitle = "ส่ง am send-trim-memory RUNNING_CRITICAL ทุก 2 นาที",
                                 checked = settings.optTrimCloneMemory,
                                 onCheckedChange = { onUpdateResourceOption("trimCloneMem", it) },
                                 testTag = "toggle_opt_trim_clone_mem"
@@ -872,7 +872,7 @@ fun SettingsScreen(
                                     .horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                listOf(30, 40, 50, 65, 75).forEach { pct ->
+                                listOf(30, 40, 50, 65, 75, 100).forEach { pct ->
                                     val selected = settings.optScaleDisplayPercent == pct
                                     OutlinedButton(
                                         onClick = { onScaleDisplayPercentChange(pct) },

@@ -425,7 +425,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     "scaleDisplay" -> {
                         val ok = withContext(Dispatchers.IO) {
                             if (!RootHelper.isRooted()) false
-                            else if (enabled) RootHelper.applySystemTweaks(
+                            else if (enabled && s.optScaleDisplayPercent < 100) RootHelper.applySystemTweaks(
                                 disableAnimations = false,
                                 scaleDisplay = true,
                                 scalePercent = s.optScaleDisplayPercent
@@ -455,7 +455,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateScaleDisplayPercent(percent: Int) {
-        val safe = percent.coerceIn(30, 90)
+        val safe = percent.coerceIn(30, 100)
         viewModelScope.launch {
             _isBusy.value = true
             try {
@@ -463,17 +463,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val s = repository.settingsFlow.first()
                 if (s.optScaleDisplay) {
                     val ok = withContext(Dispatchers.IO) {
-                        if (RootHelper.isRooted()) {
-                            RootHelper.applySystemTweaks(
-                                disableAnimations = false,
-                                scaleDisplay = true,
-                                scalePercent = safe
-                            )
-                        } else false
+                        if (!RootHelper.isRooted()) false
+                        else if (safe >= 100) RootHelper.restoreDisplaySize()
+                        else RootHelper.applySystemTweaks(
+                            disableAnimations = false,
+                            scaleDisplay = true,
+                            scalePercent = safe
+                        )
                     }
                     emitMessage(
-                        if (ok) "ปรับขนาดหน้าจอเป็น ~${safe}% แล้ว"
-                        else "บันทึกค่า ~${safe}% แล้ว (ต้องใช้ Root เพื่อปรับจริง)"
+                        if (ok) {
+                            if (safe >= 100) "คืนค่าขนาดหน้าจอเป็น 100% (ค่าเดิม) แล้ว"
+                            else "ปรับขนาดหน้าจอเป็น ~${safe}% แล้ว"
+                        } else {
+                            "บันทึกค่า ~${safe}% แล้ว (ต้องใช้ Root เพื่อปรับจริง)"
+                        }
                     )
                 } else {
                     emitMessage("เลือกขนาดหน้าจอ ~${safe}% แล้ว (เปิดสวิตช์ลดความละเอียดเพื่อใช้งาน)")
@@ -1136,7 +1140,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 optClearCache = remoteCfg.optClearCache,
                                 optDisableAnimations = remoteCfg.optDisableAnimations,
                                 optScaleDisplay = remoteCfg.optScaleDisplay,
-                                optScaleDisplayPercent = remoteCfg.optScaleDisplayPercent.coerceIn(30, 90),
+                                optScaleDisplayPercent = remoteCfg.optScaleDisplayPercent.coerceIn(30, 100),
                                 optLightWatchdog = remoteCfg.optLightWatchdog,
                                 optStripTexturesAndClothing = remoteCfg.optStripTexturesAndClothing,
                                 optStripWorldLighting = remoteCfg.optStripWorldLighting,
@@ -1801,7 +1805,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     optClearCache = stamped.optClearCache,
                     optDisableAnimations = stamped.optDisableAnimations,
                     optScaleDisplay = stamped.optScaleDisplay,
-                    optScaleDisplayPercent = stamped.optScaleDisplayPercent.coerceIn(30, 90),
+                    optScaleDisplayPercent = stamped.optScaleDisplayPercent.coerceIn(30, 100),
                     optLightWatchdog = stamped.optLightWatchdog,
                     optStripTexturesAndClothing = stamped.optStripTexturesAndClothing,
                     optStripWorldLighting = stamped.optStripWorldLighting,

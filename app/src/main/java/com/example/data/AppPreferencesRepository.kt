@@ -143,7 +143,7 @@ class AppPreferencesRepository(private val context: Context) {
             prefs[Keys.OPT_CLEAR_CACHE] = updated.optClearCache
             prefs[Keys.OPT_DISABLE_ANIMATIONS] = updated.optDisableAnimations
             prefs[Keys.OPT_SCALE_DISPLAY] = updated.optScaleDisplay
-            prefs[Keys.OPT_SCALE_DISPLAY_PERCENT] = updated.optScaleDisplayPercent.coerceIn(30, 90)
+            prefs[Keys.OPT_SCALE_DISPLAY_PERCENT] = updated.optScaleDisplayPercent.coerceIn(30, 100)
             prefs[Keys.OPT_LIGHT_WATCHDOG] = updated.optLightWatchdog
             prefs[Keys.OPT_STRIP_TEXTURES] = updated.optStripTexturesAndClothing
             prefs[Keys.OPT_STRIP_WORLD] = updated.optStripWorldLighting
@@ -273,8 +273,8 @@ class AppPreferencesRepository(private val context: Context) {
             optCompactWindows = prefs[Keys.OPT_COMPACT_WINDOWS] ?: true,
             optClearCache = prefs[Keys.OPT_CLEAR_CACHE] ?: true,
             optDisableAnimations = prefs[Keys.OPT_DISABLE_ANIMATIONS] ?: true,
-            optScaleDisplay = prefs[Keys.OPT_SCALE_DISPLAY] ?: true,
-            optScaleDisplayPercent = (prefs[Keys.OPT_SCALE_DISPLAY_PERCENT] ?: 50).coerceIn(30, 90),
+            optScaleDisplay = prefs[Keys.OPT_SCALE_DISPLAY] ?: false,
+            optScaleDisplayPercent = (prefs[Keys.OPT_SCALE_DISPLAY_PERCENT] ?: 100).coerceIn(30, 100),
             optLightWatchdog = prefs[Keys.OPT_LIGHT_WATCHDOG] ?: true,
             optStripTexturesAndClothing = prefs[Keys.OPT_STRIP_TEXTURES] ?: true,
             optStripWorldLighting = prefs[Keys.OPT_STRIP_WORLD] ?: true,

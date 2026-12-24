@@ -461,7 +461,7 @@ fun MasterSettingsScreen(
                         HorizontalDivider(color = OutlineSubtle.copy(alpha = 0.35f))
                         RemoteSwitchRow(
                             title = "ล้างแรม Lua อัตโนมัติ (collectgarbage)",
-                            subtitle = "คืนหน่วยความจำที่ไม่ได้ใช้ทุก 60 วินาที",
+                            subtitle = "คืนหน่วยความจำที่ไม่ได้ใช้ทุก 30 วินาที",
                             checked = optPeriodicGcDraft,
                             onChange = { optPeriodicGcDraft = it },
                             tag = "remote_opt_gc"
@@ -501,7 +501,7 @@ fun MasterSettingsScreen(
                         HorizontalDivider(color = OutlineSubtle.copy(alpha = 0.35f))
                         RemoteSwitchRow(
                             title = "ปิดแอปเบื้องหลัง & เคลียร์แคช Linux (Root)",
-                            subtitle = "สั่ง am kill-all และ echo 3 > drop_caches ตอนเริ่มเฝ้าดู",
+                            subtitle = "สั่ง am kill-all ตอนเริ่ม และ echo 3 > drop_caches ทุก 5 นาที",
                             checked = optKillBgAppsDraft,
                             onChange = { optKillBgAppsDraft = it },
                             tag = "remote_opt_kill_bg_apps"
@@ -509,7 +509,7 @@ fun MasterSettingsScreen(
                         HorizontalDivider(color = OutlineSubtle.copy(alpha = 0.35f))
                         RemoteSwitchRow(
                             title = "สะกิดตัวโคลนคืนแรมอัตโนมัติ (Root)",
-                            subtitle = "ส่ง am send-trim-memory RUNNING_LOW ทุก 5 นาที",
+                            subtitle = "ส่ง am send-trim-memory RUNNING_CRITICAL ทุก 2 นาที",
                             checked = optTrimCloneMemDraft,
                             onChange = { optTrimCloneMemDraft = it },
                             tag = "remote_opt_trim_clone_mem"
@@ -537,7 +537,7 @@ fun MasterSettingsScreen(
                                     .horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                listOf(30, 40, 50, 65, 75).forEach { pct ->
+                                listOf(30, 40, 50, 65, 75, 100).forEach { pct ->
                                     val selected = optScaleDisplayPercentDraft == pct
                                     OutlinedButton(
                                         onClick = { optScaleDisplayPercentDraft = pct },
@@ -656,7 +656,7 @@ fun MasterSettingsScreen(
                                         optClearCache = optClearCacheDraft,
                                         optDisableAnimations = optDisableAnimationsDraft,
                                         optScaleDisplay = optScaleDisplayDraft,
-                                        optScaleDisplayPercent = optScaleDisplayPercentDraft.coerceIn(30, 90),
+                                        optScaleDisplayPercent = optScaleDisplayPercentDraft.coerceIn(30, 100),
                                         optLightWatchdog = optLightWatchdogDraft,
                                         optStripTexturesAndClothing = optStripTexturesDraft,
                                         optStripWorldLighting = optStripWorldDraft,

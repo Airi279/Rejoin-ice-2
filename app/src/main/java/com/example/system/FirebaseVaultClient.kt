@@ -354,7 +354,7 @@ object FirebaseVaultClient {
                 .put("optClearCache", config.optClearCache)
                 .put("optDisableAnimations", config.optDisableAnimations)
                 .put("optScaleDisplay", config.optScaleDisplay)
-                .put("optScaleDisplayPercent", config.optScaleDisplayPercent.coerceIn(30, 90))
+                .put("optScaleDisplayPercent", config.optScaleDisplayPercent.coerceIn(30, 100))
                 .put("optLightWatchdog", config.optLightWatchdog)
                 .put("optStripTexturesAndClothing", config.optStripTexturesAndClothing)
                 .put("optStripWorldLighting", config.optStripWorldLighting)
@@ -403,8 +403,8 @@ object FirebaseVaultClient {
                 optCompactWindows = obj.optBoolean("optCompactWindows", optDefault),
                 optClearCache = obj.optBoolean("optClearCache", optDefault),
                 optDisableAnimations = obj.optBoolean("optDisableAnimations", optDefault),
-                optScaleDisplay = obj.optBoolean("optScaleDisplay", optDefault),
-                optScaleDisplayPercent = obj.optInt("optScaleDisplayPercent", 50).coerceIn(30, 90),
+                optScaleDisplay = obj.optBoolean("optScaleDisplay", false),
+                optScaleDisplayPercent = obj.optInt("optScaleDisplayPercent", 100).coerceIn(30, 100),
                 optLightWatchdog = obj.optBoolean("optLightWatchdog", optDefault),
                 optStripTexturesAndClothing = obj.optBoolean("optStripTexturesAndClothing", optDefault),
                 optStripWorldLighting = obj.optBoolean("optStripWorldLighting", optDefault),
