@@ -1290,7 +1290,7 @@ export default function App() {
                         ['gc', 'ล้างแรม Lua อัตโนมัติ (collectgarbage)', 'คืนหน่วยความจำที่ไม่ได้ใช้ทุก 60 วินาที', optPeriodicGc, setOptPeriodicGc],
                         ['stripTextures', 'ล้างเทกซ์เจอร์ & เสื้อผ้า/ของประดับ + ปิดเสียงในแมพ (Lua)', 'ล้าง TextureID, ลบ Shirt/Pants/Accessory และหยุดเสียง Sound', optStripTextures, setOptStripTextures],
                         ['stripWorld', 'ลบ Sky/Atmosphere/Clouds + ปิดหญ้า/น้ำ (Lua)', 'บังคับ Compatibility, Brightness 0 (วนลูปแบบหน่วงจังหวะกันค้าง)', optStripWorld, setOptStripWorld],
-                        ['compact', 'หน้าต่างเล็กสุดเรียงชิดกัน (0px, 60×36)', 'ตัดระยะห่างเพื่อเปิดได้มากที่สุด', optCompactWindows, setOptCompactWindows],
+                        ['compact', 'หน้าต่างเล็กสุดเรียงชิดกัน (0px, 60×36)', 'ย่อทุกจอเล็กสุด 60×36 px เรียงชิดมุมซ้ายบน (ปิดเพื่อขยายเต็มจอ)', optCompactWindows, setOptCompactWindows],
                         ['clearCache', 'ล้างแคชตัวโคลนอัตโนมัติ (Root)', 'ลบเฉพาะ cache/code_cache/logs/http ไม่แตะคุกกี้หรือสคริปต์', optClearCache, setOptClearCache],
                         ['killBgApps', 'ปิดแอปเบื้องหลัง & เคลียร์แคช Linux (Root)', 'สั่ง am kill-all และ echo 3 > drop_caches ตอนเริ่มเฝ้าดู', optKillBgApps, setOptKillBgApps],
                         ['trimCloneMem', 'สะกิดตัวโคลนคืนแรมอัตโนมัติ (Root)', 'ส่ง am send-trim-memory RUNNING_LOW ทุก 5 นาที', optTrimCloneMem, setOptTrimCloneMem],
@@ -1300,7 +1300,7 @@ export default function App() {
                         ['slowOverlayStats', 'ลดความถี่อ่านค่า CPU & แถบลอย (10 วิ / 3 วิ)', 'ลดการเรียกคำสั่ง su เพื่ออ่าน /proc/stat ถี่เกินไป', optSlowOverlayStats, setOptSlowOverlayStats],
                         ['slowHeartbeat', 'ลดความถี่ Heartbeat ในเกม (15 วิ)', 'ลดโหลด HTTP :8080 และ Lua ลง 3 เท่า (ยังต่ำกว่าตัดหลุด 90 วิ)', optSlowHeartbeat, setOptSlowHeartbeat],
                         ['lockRefreshRate', 'ล็อก Refresh Rate จอเหลือ 60Hz (Root)', 'ลดความร้อน/GPU บนแท็บเล็ต 90Hz/120Hz (คืนค่าเดิมตอนกด Stop)', optLockRefreshRate, setOptLockRefreshRate],
-                        ['hideCoreGui', 'ซ่อน CoreGui + ย้ำปิด 3D ทุก 60 วิ (Lua)', 'ซ่อน Chat/PlayerList/Backpack และย้ำ Set3dRenderingEnabled(false)', optHideCoreGui, setOptHideCoreGui],
+                        ['hideCoreGui', 'ซ่อน UI เกมทั้งหมด/CoreGui + ย้ำปิด 3D (Lua)', 'ปิดแสดงผล PlayerGui ทุกอัน (Enabled=false) + Topbar + CoreGui และย้ำทุก 15 วิ', optHideCoreGui, setOptHideCoreGui],
                         ['lightWatchdog', 'ลดความถี่เช็ก Watchdog (≥ 15 วิ)', 'ช่วยลด CPU เบื้องหลังเมื่อเปิดหลายจอ', optLightWatchdog, setOptLightWatchdog],
                       ] as const).map(([key, label, sub, val, setter]) => (
                         <div key={key} className="pt-2 border-t border-[#3A271E]/70 space-y-2">
@@ -2272,7 +2272,7 @@ export default function App() {
                     ['gc', 'ล้างแรม Lua อัตโนมัติ (collectgarbage)', 'คืนหน่วยความจำที่ไม่ได้ใช้ทุก 60 วินาที', optPeriodicGc, setOptPeriodicGc],
                     ['stripTextures', 'ล้างเทกซ์เจอร์ & เสื้อผ้า/ของประดับ + ปิดเสียงในแมพ (Lua)', 'ล้าง TextureID, ลบ Shirt/Pants/Accessory และหยุดเสียง Sound', optStripTextures, setOptStripTextures],
                     ['stripWorld', 'ลบ Sky/Atmosphere/Clouds + ปิดหญ้า/น้ำ (Lua)', 'บังคับ Compatibility, Brightness 0 และลดเอฟเฟกต์ Lighting/Terrain', optStripWorld, setOptStripWorld],
-                    ['compact', 'หน้าต่างเล็กสุดเรียงชิดกัน (0px, 60×36)', 'ตัดระยะห่างเพื่อเปิดได้มากที่สุด', optCompactWindows, setOptCompactWindows],
+                    ['compact', 'หน้าต่างเล็กสุดเรียงชิดกัน (0px, 60×36)', 'ย่อทุกจอเล็กสุด 60×36 px เรียงชิดมุมซ้ายบน (ปิดเพื่อขยายเต็มจอ)', optCompactWindows, setOptCompactWindows],
                     ['clearCache', 'ล้างแคชตัวโคลนอัตโนมัติ (Root)', 'ลบเฉพาะ cache/code_cache/logs/http ไม่แตะคุกกี้หรือสคริปต์', optClearCache, setOptClearCache],
                     ['killBgApps', 'ปิดแอปเบื้องหลัง & เคลียร์แคช Linux (Root)', 'สั่ง am kill-all และ echo 3 > drop_caches ตอนเริ่มเฝ้าดู', optKillBgApps, setOptKillBgApps],
                     ['trimCloneMem', 'สะกิดตัวโคลนคืนแรมอัตโนมัติ (Root)', 'ส่ง am send-trim-memory RUNNING_LOW ทุก 5 นาที', optTrimCloneMem, setOptTrimCloneMem],
@@ -2282,7 +2282,7 @@ export default function App() {
                     ['slowOverlayStats', 'ลดความถี่อ่านค่า CPU & แถบลอย (10 วิ / 3 วิ)', 'ลดการเรียกคำสั่ง su เพื่ออ่าน /proc/stat ถี่เกินไป', optSlowOverlayStats, setOptSlowOverlayStats],
                     ['slowHeartbeat', 'ลดความถี่ Heartbeat ในเกม (15 วิ)', 'ลดโหลด HTTP :8080 และ Lua ลง 3 เท่า (ยังต่ำกว่าตัดหลุด 90 วิ)', optSlowHeartbeat, setOptSlowHeartbeat],
                     ['lockRefreshRate', 'ล็อก Refresh Rate จอเหลือ 60Hz (Root)', 'ลดความร้อน/GPU บนแท็บเล็ต 90Hz/120Hz (คืนค่าเดิมตอนกด Stop)', optLockRefreshRate, setOptLockRefreshRate],
-                    ['hideCoreGui', 'ซ่อน CoreGui + ย้ำปิด 3D ทุก 60 วิ (Lua)', 'ซ่อน Chat/PlayerList/Backpack และย้ำ Set3dRenderingEnabled(false)', optHideCoreGui, setOptHideCoreGui],
+                    ['hideCoreGui', 'ซ่อน UI เกมทั้งหมด/CoreGui + ย้ำปิด 3D (Lua)', 'ปิดแสดงผล PlayerGui ทุกอัน (Enabled=false) + Topbar + CoreGui และย้ำทุก 15 วิ', optHideCoreGui, setOptHideCoreGui],
                     ['lightWatchdog', 'ลดความถี่เช็ก Watchdog (≥ 15 วิ)', 'ช่วยลด CPU เบื้องหลังเมื่อเปิดหลายจอ', optLightWatchdog, setOptLightWatchdog],
                   ] as const).map(([key, label, sub, val, setter]) => (
                     <div key={`master_${key}`} className="pt-2 border-t border-[#3A271E]/70 space-y-2">

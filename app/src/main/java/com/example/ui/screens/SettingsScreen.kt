@@ -821,7 +821,7 @@ fun SettingsScreen(
                             HorizontalDivider(color = OutlineSubtle.copy(alpha = 0.35f))
                             ToggleOptionRow(
                                 title = "หน้าต่างเล็กสุดเรียงชิดกัน (0px, 60×36)",
-                                subtitle = "ตัดระยะห่างระหว่างหน้าต่างเพื่อเปิดได้มากที่สุด",
+                                subtitle = "ย่อทุกจอเป็นขนาดเล็กสุด 60×36 px เรียงชิดมุมซ้ายบน (ปิดเพื่อขยายเต็มจอ)",
                                 checked = settings.optCompactWindows,
                                 onCheckedChange = { onUpdateResourceOption("compact", it) },
                                 testTag = "toggle_opt_compact"
@@ -928,8 +928,8 @@ fun SettingsScreen(
                             )
                             HorizontalDivider(color = OutlineSubtle.copy(alpha = 0.35f))
                             ToggleOptionRow(
-                                title = "ซ่อน CoreGui + ย้ำปิด 3D ทุก 60 วิ (Lua)",
-                                subtitle = "ซ่อน Chat/PlayerList/Backpack และย้ำ Set3dRenderingEnabled(false)",
+                                title = "ซ่อน UI เกมทั้งหมด/CoreGui + ย้ำปิด 3D (Lua)",
+                                subtitle = "ปิดแสดงผล PlayerGui ทุกอัน (Enabled=false) + Topbar + CoreGui และย้ำทุก 15 วิ",
                                 checked = settings.optHideCoreGuiAndReassert3d,
                                 onCheckedChange = { onUpdateResourceOption("hideCoreGuiAndReassert3d", it) },
                                 testTag = "toggle_opt_hide_coregui_reassert_3d"

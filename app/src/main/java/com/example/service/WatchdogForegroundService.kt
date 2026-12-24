@@ -146,6 +146,7 @@ class WatchdogForegroundService : Service() {
     private var animTweaksApplied = false
     private var displayTweaksApplied = false
     private var refreshRateApplied = false
+    private var landscapeLockedByWatchdog = false
     private var appliedScalePercent = 50
     private var cacheClearedForOpt = false
     private var bgAppsKilledForOpt = false
@@ -494,11 +495,16 @@ class WatchdogForegroundService : Service() {
                 clipboardAppOpAttempted = true
                 DeltaKeyHelper.grantBackgroundClipboardPermission(applicationContext.packageName)
             }
+            if (initialRooted && !landscapeLockedByWatchdog) {
+                if (RootHelper.lockLandscapeOnce()) {
+                    landscapeLockedByWatchdog = true
+                    WatchdogRuntimeHub.addLog("OPT", "ล็อกหน้าจอแนวนอนค้างไว้แล้ว (จะคืนค่าเมื่อกดหยุด)")
+                }
+            }
             if (!skipInitialTile && initialRooted && initialSettings.autoTileWindows && !WatchdogRuntimeHub.isLaunchingAll.value) {
                 val enabledPkgs = repository.accountsFlow.first().filter { it.enabled }.map { it.packageName }
                 RootHelper.disableFreeformWindowSupport()
                 RootHelper.clearStuckFreeformTasks(enabledPkgs)
-                RootHelper.lockLandscapeOnce()
             }
 
             while (isActive) {
@@ -677,19 +683,22 @@ class WatchdogForegroundService : Service() {
         val needRestoreDisplay = displayTweaksApplied
         val needRestoreAnim = animTweaksApplied
         val needRestoreRefresh = refreshRateApplied
+        val needRestoreRotation = landscapeLockedByWatchdog
         displayTweaksApplied = false
         animTweaksApplied = false
         refreshRateApplied = false
+        landscapeLockedByWatchdog = false
         cacheClearedForOpt = false
         bgAppsKilledForOpt = false
         lastTrimMemMs = 0L
         activeLaunchPackages = null
-        if (needRestoreDisplay || needRestoreAnim || needRestoreRefresh) {
+        if (needRestoreDisplay || needRestoreAnim || needRestoreRefresh || needRestoreRotation) {
             CoroutineScope(Dispatchers.IO).launch {
                 runCatching {
                     if (needRestoreDisplay) RootHelper.restoreDisplaySize()
                     if (needRestoreAnim) RootHelper.restoreAnimations()
                     if (needRestoreRefresh) RootHelper.restoreRefreshRate()
+                    if (needRestoreRotation) RootHelper.restoreRotation()
                 }
             }
         }
@@ -1830,7 +1839,9 @@ class WatchdogForegroundService : Service() {
                 if (rooted && settings.autoTileWindows) {
                     RootHelper.disableFreeformWindowSupport()
                     RootHelper.clearStuckFreeformTasks(enabledPkgs, removeStacks = true)
-                    RootHelper.lockLandscapeOnce()
+                    if (RootHelper.lockLandscapeOnce()) {
+                        landscapeLockedByWatchdog = true
+                    }
                     delay(700L)
                 }
 

@@ -31,6 +31,7 @@ import javax.xml.transform.stream.StreamResult
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.ln
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 object RootHelper {
@@ -115,16 +116,64 @@ object RootHelper {
         return runSuCommand(cmd, timeoutSec = 6L).exitCode == 0
     }
 
+    private var savedAccelRotation: String? = null
+    private var savedUserRotation: String? = null
+    private var landscapeLocked = false
+    private val ROTATION_VALUE_REGEX = Regex("^[0-3]$")
+    private val PHYS_SIZE_REGEX = Regex("""Physical size:\s*(\d+)x(\d+)""")
+
+    private fun detectLandscapeUserRotation(): Int {
+        val sizeRes = runSuCommand("wm size", timeoutSec = 4L)
+        val physSizeMatch = PHYS_SIZE_REGEX.find(sizeRes.output)
+        if (physSizeMatch != null) {
+            val w = physSizeMatch.groupValues[1].toIntOrNull() ?: 0
+            val h = physSizeMatch.groupValues[2].toIntOrNull() ?: 0
+            // Landscape-native tablets already use rotation 0 for landscape; portrait-native panels use rotation 1 (90°)
+            if (w > 0 && h > 0 && w >= h) return 0
+        }
+        return 1
+    }
+
     /**
-     * Locks display rotation to landscape once (user_rotation=1, auto-rotate off)
-     * so Cloud Phone stays steadily in landscape without re-triggering on every clone launch.
+     * Locks display rotation to landscape (auto-detecting portrait-native vs landscape-native panels)
+     * and saves previous rotation settings once so they can be restored when Watchdog stops.
      */
+    @Synchronized
     fun lockLandscapeOnce(): Boolean {
+        if (!landscapeLocked) {
+            savedAccelRotation = runSuCommand("settings get system accelerometer_rotation", timeoutSec = 3L)
+                .output.trim().takeIf { it == "0" || it == "1" }
+            savedUserRotation = runSuCommand("settings get system user_rotation", timeoutSec = 3L)
+                .output.trim().takeIf { ROTATION_VALUE_REGEX.matches(it) }
+        }
+        val landscapeRot = detectLandscapeUserRotation()
         val cmd = listOf(
             "settings put system accelerometer_rotation 0",
-            "settings put system user_rotation 1",
-            "wm set-user-rotation lock 1 >/dev/null 2>&1 || true"
+            "settings put system user_rotation $landscapeRot",
+            "wm set-user-rotation lock $landscapeRot >/dev/null 2>&1 || true"
         ).joinToString("; ")
+        val ok = runSuCommand(cmd, timeoutSec = 6L).exitCode == 0
+        if (ok) landscapeLocked = true
+        return ok
+    }
+
+    /**
+     * Restores the user's previous auto-rotate & user_rotation settings and unlocks WindowManager rotation.
+     */
+    @Synchronized
+    fun restoreRotation(): Boolean {
+        fun restoreKey(key: String, saved: String?): String =
+            if (saved != null) "settings put system $key $saved 2>/dev/null || true"
+            else "settings delete system $key 2>/dev/null || true"
+
+        val cmd = listOf(
+            restoreKey("accelerometer_rotation", savedAccelRotation),
+            restoreKey("user_rotation", savedUserRotation),
+            "wm set-user-rotation free >/dev/null 2>&1 || true"
+        ).joinToString("; ")
+        savedAccelRotation = null
+        savedUserRotation = null
+        landscapeLocked = false
         return runSuCommand(cmd, timeoutSec = 6L).exitCode == 0
     }
 
@@ -254,6 +303,32 @@ object RootHelper {
         val minW = if (compact) 60 else LAYOUT_MIN_CELL_W
         val minH = if (compact) 36 else LAYOUT_MIN_CELL_H
         val usableH = (screenH - safeTop - safeBottom).coerceAtLeast(100)
+
+        if (compact) {
+            // Pack clones into the smallest non-overlapping mini tiles (60×36, 0px gap) from top-left
+            // instead of stretching 1–4 clones to fill 100% of the screen.
+            val targetMiniW = 60
+            val targetMiniH = 36
+            val colsByTarget = (screenW / targetMiniW).coerceAtLeast(1)
+            val rowsByTarget = (count + colsByTarget - 1) / colsByTarget
+            val cols = if (rowsByTarget * targetMiniH <= usableH) {
+                minOf(count, colsByTarget)
+            } else {
+                ceil(sqrt(count.toDouble() * screenW.toDouble() / usableH.toDouble()))
+                    .toInt()
+                    .coerceIn(1, count)
+            }
+            val rows = (count + cols - 1) / cols
+            val cellW = minOf(targetMiniW, (screenW / cols).coerceAtLeast(1))
+            val cellH = minOf(targetMiniH, (usableH / rows).coerceAtLeast(1))
+            return List(count) { index ->
+                val col = index % cols
+                val row = index / cols
+                val left = col * cellW
+                val top = safeTop + row * cellH
+                Rect(left, top, left + cellW, top + cellH)
+            }
+        }
 
         var bestCols = 0
         var bestScore = Double.POSITIVE_INFINITY
@@ -1535,17 +1610,18 @@ object RootHelper {
                     val requestedScale = scalePercent.coerceIn(30, 90) / 100.0
                     val minW = if (w < h) 320.0 else 420.0
                     val minH = if (h < w) 280.0 else 420.0
-                    val effectiveScale = maxOf(requestedScale, minW / w, minH / h)
+                    val physD = physDensMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+                    // Keep wm density >= 72 dpi (Android floor) and never clamp density higher than size scale (prevents zoom)
+                    val minScaleForDpi = if (physD > 72) 72.0 / physD.toDouble() else 0.0
+                    val effectiveScale = maxOf(requestedScale, minW / w, minH / h, minScaleForDpi)
                     val targetW = (w * effectiveScale).toInt().let { it - (it % 2) }
                     val targetH = (h * effectiveScale).toInt().let { it - (it % 2) }
                     if (targetW < w && targetH < h) {
                         cmds.add("wm size ${targetW}x${targetH} 2>/dev/null || true")
-                        if (physDensMatch != null) {
-                            val d = physDensMatch.groupValues[1].toIntOrNull() ?: 0
-                            if (d > 0) {
-                                val targetD = (d * effectiveScale).toInt().coerceAtLeast(100)
-                                cmds.add("wm density $targetD 2>/dev/null || true")
-                            }
+                        if (physD > 0) {
+                            val actualScale = targetW.toDouble() / w.toDouble()
+                            val targetD = (physD * actualScale).roundToInt().coerceAtLeast(72)
+                            cmds.add("wm density $targetD 2>/dev/null || true")
                         }
                     }
                 }
@@ -1621,12 +1697,13 @@ object RootHelper {
         applySystemTweaks(disableAnimations = true, scaleDisplay = true, scalePercent = 50)
 
     /**
-     * Restores original display size, density, refresh rate, and Android animation scales.
+     * Restores original display size, density, refresh rate, rotation, and Android animation scales.
      */
     suspend fun restoreSystemTweaks(): Boolean = withContext(Dispatchers.IO) {
         val ok1 = restoreDisplaySize()
         val ok2 = restoreAnimations()
         val ok3 = restoreRefreshRate()
-        ok1 && ok2 && ok3
+        val ok4 = restoreRotation()
+        ok1 && ok2 && ok3 && ok4
     }
 }

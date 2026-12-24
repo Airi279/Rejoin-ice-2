@@ -485,7 +485,7 @@ fun MasterSettingsScreen(
                         HorizontalDivider(color = OutlineSubtle.copy(alpha = 0.35f))
                         RemoteSwitchRow(
                             title = "หน้าต่างเล็กสุดเรียงชิดกัน (0px, 60×36)",
-                            subtitle = "ตัดระยะห่างระหว่างหน้าต่างเพื่อเปิดได้มากที่สุด",
+                            subtitle = "ย่อทุกจอเป็นขนาดเล็กสุด 60×36 px เรียงชิดมุมซ้ายบน (ปิดเพื่อขยายเต็มจอ)",
                             checked = optCompactWindowsDraft,
                             onChange = { optCompactWindowsDraft = it },
                             tag = "remote_opt_compact"
@@ -594,8 +594,8 @@ fun MasterSettingsScreen(
                         )
                         HorizontalDivider(color = OutlineSubtle.copy(alpha = 0.35f))
                         RemoteSwitchRow(
-                            title = "ซ่อน CoreGui + ย้ำปิด 3D ทุก 60 วิ (Lua)",
-                            subtitle = "ซ่อน Chat/PlayerList/Backpack และย้ำ Set3dRenderingEnabled(false)",
+                            title = "ซ่อน UI เกมทั้งหมด/CoreGui + ย้ำปิด 3D (Lua)",
+                            subtitle = "ปิดแสดงผล PlayerGui ทุกอัน (Enabled=false) + Topbar + CoreGui และย้ำทุก 15 วิ",
                             checked = optHideCoreGuiDraft,
                             onChange = { optHideCoreGuiDraft = it },
                             tag = "remote_opt_hide_coregui_reassert_3d"
