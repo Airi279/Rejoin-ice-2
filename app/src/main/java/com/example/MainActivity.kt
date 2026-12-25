@@ -443,7 +443,7 @@ private fun IceCreamRootApp(viewModel: MainViewModel) {
                             onUltraLowModeChange = viewModel::updateUltraLowMode,
                             onUpdateResourceOption = viewModel::updateResourceOption,
                             onFpsCapValueChange = viewModel::updateFpsCapValue,
-                            onScaleDisplayPercentChange = viewModel::updateScaleDisplayPercent,
+                            onDisplayDpiChange = viewModel::updateDisplayDpi,
                             onResetDisplaySize = viewModel::resetDisplaySizeNow,
                             onAutoTileWindowsChange = viewModel::updateAutoTileWindows,
                             onAutoLowGraphicsChange = viewModel::updateAutoLowGraphics,

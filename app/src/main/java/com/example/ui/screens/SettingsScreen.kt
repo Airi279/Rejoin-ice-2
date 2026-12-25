@@ -124,7 +124,7 @@ fun SettingsScreen(
     onUltraLowModeChange: (Boolean) -> Unit = {},
     onUpdateResourceOption: (String, Boolean) -> Unit = { _, _ -> },
     onFpsCapValueChange: (Int) -> Unit = {},
-    onScaleDisplayPercentChange: (Int) -> Unit = {},
+    onDisplayDpiChange: (Int) -> Unit = {},
     onResetDisplaySize: () -> Unit = {},
     onAutoTileWindowsChange: (Boolean) -> Unit,
     onAutoLowGraphicsChange: (Boolean) -> Unit,
@@ -820,35 +820,11 @@ fun SettingsScreen(
                             )
                             HorizontalDivider(color = OutlineSubtle.copy(alpha = 0.35f))
                             ToggleOptionRow(
-                                title = "หน้าต่างเล็กสุดเรียงชิดกัน (0px, 60×36)",
-                                subtitle = "ย่อทุกจอเป็นขนาดเล็กสุด 60×36 px เรียงชิดมุมซ้ายบน (ปิดเพื่อขยายเต็มจอ)",
-                                checked = settings.optCompactWindows,
-                                onCheckedChange = { onUpdateResourceOption("compact", it) },
-                                testTag = "toggle_opt_compact"
-                            )
-                            HorizontalDivider(color = OutlineSubtle.copy(alpha = 0.35f))
-                            ToggleOptionRow(
                                 title = "ล้างแคชตัวโคลนอัตโนมัติ (Root)",
                                 subtitle = "ลบเฉพาะ cache/code_cache/logs/http ไม่แตะคุกกี้หรือสคริปต์",
                                 checked = settings.optClearCache,
                                 onCheckedChange = { onUpdateResourceOption("clearCache", it) },
                                 testTag = "toggle_opt_clear_cache"
-                            )
-                            HorizontalDivider(color = OutlineSubtle.copy(alpha = 0.35f))
-                            ToggleOptionRow(
-                                title = "ปิดแอปเบื้องหลัง & เคลียร์แคช Linux (Root)",
-                                subtitle = "สั่ง am kill-all ตอนเริ่ม และ echo 3 > drop_caches ทุก 5 นาที",
-                                checked = settings.optKillBackgroundApps,
-                                onCheckedChange = { onUpdateResourceOption("killBgApps", it) },
-                                testTag = "toggle_opt_kill_bg_apps"
-                            )
-                            HorizontalDivider(color = OutlineSubtle.copy(alpha = 0.35f))
-                            ToggleOptionRow(
-                                title = "สะกิดตัวโคลนคืนแรมอัตโนมัติ (Root)",
-                                subtitle = "ส่ง am send-trim-memory RUNNING_CRITICAL ทุก 2 นาที",
-                                checked = settings.optTrimCloneMemory,
-                                onCheckedChange = { onUpdateResourceOption("trimCloneMem", it) },
-                                testTag = "toggle_opt_trim_clone_mem"
                             )
                             HorizontalDivider(color = OutlineSubtle.copy(alpha = 0.35f))
                             ToggleOptionRow(
@@ -860,8 +836,8 @@ fun SettingsScreen(
                             )
                             HorizontalDivider(color = OutlineSubtle.copy(alpha = 0.35f))
                             ToggleOptionRow(
-                                title = "ลดความละเอียดหน้าจอ (เหลือ ~${settings.optScaleDisplayPercent}%) (Root)",
-                                subtitle = "คำนวณจากขนาดจอจริงอัตโนมัติ (คงสัดส่วนเดิม + ปรับ density ให้พอดี)",
+                                title = "ปรับ DPI หน้าจอ (${settings.optDisplayDpi} dp) (Root)",
+                                subtitle = "คำนวณ wm density จากขนาดจอจริง (เหมือนตัวเลือกนักพัฒนา • คืนค่าเมื่อปิด)",
                                 checked = settings.optScaleDisplay,
                                 onCheckedChange = { onUpdateResourceOption("scaleDisplay", it) },
                                 testTag = "toggle_opt_scale_display"
@@ -872,14 +848,14 @@ fun SettingsScreen(
                                     .horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                listOf(30, 40, 50, 65, 75, 100).forEach { pct ->
-                                    val selected = settings.optScaleDisplayPercent == pct
+                                listOf(400, 500, 600, 700).forEach { dpi ->
+                                    val selected = settings.optDisplayDpi == dpi
                                     OutlinedButton(
-                                        onClick = { onScaleDisplayPercentChange(pct) },
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                        onClick = { onDisplayDpiChange(dpi) },
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                                         modifier = Modifier
                                             .height(34.dp)
-                                            .testTag("scale_pct_$pct"),
+                                            .testTag("display_dpi_$dpi"),
                                         shape = RoundedCornerShape(10.dp),
                                         border = BorderStroke(
                                             1.dp,
@@ -887,7 +863,7 @@ fun SettingsScreen(
                                         )
                                     ) {
                                         Text(
-                                            text = "$pct%",
+                                            text = "$dpi",
                                             fontSize = 11.sp,
                                             color = if (selected) EmeraldPrimary else TextSecondary
                                         )

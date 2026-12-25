@@ -25,6 +25,7 @@ import java.net.Socket
 class LocalHeartbeatServer(
     private val port: Int = DEFAULT_PORT,
     private val onHeartbeat: (HeartbeatPayload) -> Unit,
+    private val onDisconnect: (HeartbeatPayload) -> Unit = {},
     private val onLog: (String, Boolean) -> Unit
 ) {
     companion object {
@@ -149,6 +150,32 @@ class LocalHeartbeatServer(
                             writeResponse(output, 200, "OK", """{"ok":true}""")
                         } else {
                             onLog("รับ POST /heartbeat แต่ JSON ไม่ถูกต้อง (${bodyText.take(80)})", true)
+                            writeResponse(output, 400, "Bad Request", """{"ok":false,"error":"invalid_json"}""")
+                        }
+                    }
+
+                    method == "GET" && path == "/disconnect" -> {
+                        val payload = parseHeartbeatQuery(queryString)
+                        if (payload != null) {
+                            onDisconnect(payload)
+                            writeResponse(output, 200, "OK", """{"ok":true}""")
+                        } else {
+                            writeResponse(output, 400, "Bad Request", """{"ok":false,"error":"invalid_query"}""")
+                        }
+                    }
+
+                    method == "POST" && path == "/disconnect" -> {
+                        val bodyBytes = if (isChunked) {
+                            readChunkedBytes(input, MAX_BODY_BYTES)
+                        } else {
+                            readFixedBytes(input, contentLength)
+                        }
+                        val bodyText = bodyBytes.toString(Charsets.UTF_8).trim()
+                        val payload = parseHeartbeatJson(bodyText)
+                        if (payload != null) {
+                            onDisconnect(payload)
+                            writeResponse(output, 200, "OK", """{"ok":true}""")
+                        } else {
                             writeResponse(output, 400, "Bad Request", """{"ok":false,"error":"invalid_json"}""")
                         }
                     }

@@ -241,6 +241,17 @@ object WatchdogRuntimeHub {
         }
     }
 
+    fun recordDisconnect(targetPackage: String) {
+        _runtimeStates.update { map ->
+            val current = map[targetPackage] ?: CloneRuntimeState(packageName = targetPackage)
+            map + (targetPackage to current.copy(
+                status = CloneStatus.DISCONNECTED,
+                lastHeartbeatMs = 0L,
+                lastLaunchMs = 0L
+            ))
+        }
+    }
+
     fun removePackage(packageName: String) {
         _runtimeStates.update { it - packageName }
     }

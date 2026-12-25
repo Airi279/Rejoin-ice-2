@@ -106,6 +106,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         viewModelScope.launch {
+            runCatching { repository.ensureSecretsEncrypted() }
             val initialSettings = repository.settingsFlow.first()
             if (initialSettings.deviceMode == DeviceMode.WORKER) {
                 refreshRootStatus()
@@ -220,12 +221,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _isBusy.value = true
             try {
-                val s = repository.settingsFlow.first()
                 val enabled = accounts.value.filter { it.enabled }
                 val res = RootHelper.tileCloneWindows(
                     appContext,
-                    enabled.map { it.packageName },
-                    compact = s.optCompactWindows
+                    enabled.map { it.packageName }
                 )
                 emitMessage(res.message)
                 WatchdogRuntimeHub.addLog("TILE", res.message, isError = !res.success)
@@ -294,15 +293,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         optFpsCapEnabled = enabled,
                         optPotatoMode = enabled,
                         optPeriodicGc = enabled,
-                        optCompactWindows = enabled,
                         optClearCache = enabled,
                         optDisableAnimations = enabled,
                         optScaleDisplay = enabled,
                         optLightWatchdog = enabled,
                         optStripTexturesAndClothing = enabled,
                         optStripWorldLighting = enabled,
-                        optKillBackgroundApps = enabled,
-                        optTrimCloneMemory = enabled,
                         optDisableOverlayPulse = enabled,
                         optSlowOverlayStats = enabled,
                         optSlowHeartbeat = enabled,
@@ -316,12 +312,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (enabled) {
                         val pkgs = accounts.value.map { it.packageName }
                         RootHelper.clearCloneCaches(pkgs)
-                        RootHelper.killBackgroundAndDropCaches()
-                        RootHelper.trimCloneMemory(pkgs)
                         RootHelper.applySystemTweaks(
                             disableAnimations = true,
                             scaleDisplay = true,
-                            scalePercent = s.optScaleDisplayPercent
+                            displayDpi = s.optDisplayDpi
                         )
                         RootHelper.applyRefreshRate60()
                     } else {
@@ -359,10 +353,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         "gc" -> current.copy(optPeriodicGc = enabled)
                         "stripTextures" -> current.copy(optStripTexturesAndClothing = enabled)
                         "stripWorld" -> current.copy(optStripWorldLighting = enabled)
-                        "compact" -> current.copy(optCompactWindows = enabled)
                         "clearCache" -> current.copy(optClearCache = enabled)
-                        "killBgApps" -> current.copy(optKillBackgroundApps = enabled)
-                        "trimCloneMem" -> current.copy(optTrimCloneMemory = enabled)
                         "animations" -> current.copy(optDisableAnimations = enabled)
                         "scaleDisplay" -> current.copy(optScaleDisplay = enabled)
                         "disableOverlayPulse" -> current.copy(optDisableOverlayPulse = enabled)
@@ -379,10 +370,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         next.optPeriodicGc &&
                         next.optStripTexturesAndClothing &&
                         next.optStripWorldLighting &&
-                        next.optCompactWindows &&
                         next.optClearCache &&
-                        next.optKillBackgroundApps &&
-                        next.optTrimCloneMemory &&
                         next.optDisableAnimations &&
                         next.optScaleDisplay &&
                         next.optDisableOverlayPulse &&
@@ -402,18 +390,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         emitMessage(if (cleared > 0) "ล้างแคชชั่วคราว/log/http แล้ว $cleared จอ" else "ต้องใช้สิทธิ์ Root (su) เพื่อล้างแคช")
                     }
-                    "killBgApps" -> if (enabled) {
-                        val ok = withContext(Dispatchers.IO) {
-                            if (RootHelper.isRooted()) RootHelper.killBackgroundAndDropCaches() else false
-                        }
-                        emitMessage(if (ok) "ปิดแอปเบื้องหลังและล้างแคช Linux แล้ว" else "ต้องใช้สิทธิ์ Root (su) เพื่อปิดแอปเบื้องหลัง")
-                    }
-                    "trimCloneMem" -> if (enabled) {
-                        val trimmed = withContext(Dispatchers.IO) {
-                            if (RootHelper.isRooted()) RootHelper.trimCloneMemory(accounts.value.map { it.packageName }) else 0
-                        }
-                        emitMessage(if (trimmed > 0) "สะกิดตัวโคลนคืนแรมแล้ว $trimmed จอ" else "ต้องใช้สิทธิ์ Root (su) เพื่อส่งคำสั่งคืนแรม")
-                    }
                     "animations" -> {
                         val ok = withContext(Dispatchers.IO) {
                             if (!RootHelper.isRooted()) false
@@ -425,14 +401,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     "scaleDisplay" -> {
                         val ok = withContext(Dispatchers.IO) {
                             if (!RootHelper.isRooted()) false
-                            else if (enabled && s.optScaleDisplayPercent < 100) RootHelper.applySystemTweaks(
+                            else if (enabled) RootHelper.applySystemTweaks(
                                 disableAnimations = false,
                                 scaleDisplay = true,
-                                scalePercent = s.optScaleDisplayPercent
+                                displayDpi = s.optDisplayDpi
                             )
                             else RootHelper.restoreDisplaySize()
                         }
-                        if (!ok) emitMessage("ต้องใช้สิทธิ์ Root (su) เพื่อปรับความละเอียดหน้าจอ")
+                        if (!ok) emitMessage("ต้องใช้สิทธิ์ Root (su) เพื่อปรับ DPI หน้าจอ")
                     }
                     "disableOverlayPulse", "slowOverlayStats" -> {
                         if (isWatchdogRunning.value) {
@@ -454,33 +430,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun updateScaleDisplayPercent(percent: Int) {
-        val safe = percent.coerceIn(30, 100)
+    fun updateDisplayDpi(dpi: Int) {
+        val safe = dpi.coerceIn(240, 1000)
         viewModelScope.launch {
             _isBusy.value = true
             try {
-                repository.updateSettings { it.copy(optScaleDisplayPercent = safe) }
+                repository.updateSettings { it.copy(optDisplayDpi = safe) }
                 val s = repository.settingsFlow.first()
                 if (s.optScaleDisplay) {
                     val ok = withContext(Dispatchers.IO) {
                         if (!RootHelper.isRooted()) false
-                        else if (safe >= 100) RootHelper.restoreDisplaySize()
                         else RootHelper.applySystemTweaks(
                             disableAnimations = false,
                             scaleDisplay = true,
-                            scalePercent = safe
+                            displayDpi = safe
                         )
                     }
                     emitMessage(
-                        if (ok) {
-                            if (safe >= 100) "คืนค่าขนาดหน้าจอเป็น 100% (ค่าเดิม) แล้ว"
-                            else "ปรับขนาดหน้าจอเป็น ~${safe}% แล้ว"
-                        } else {
-                            "บันทึกค่า ~${safe}% แล้ว (ต้องใช้ Root เพื่อปรับจริง)"
-                        }
+                        if (ok) "ปรับ DPI หน้าจอเป็น $safe แล้ว"
+                        else "บันทึกค่า DPI $safe แล้ว (ต้องใช้ Root เพื่อปรับจริง)"
                     )
                 } else {
-                    emitMessage("เลือกขนาดหน้าจอ ~${safe}% แล้ว (เปิดสวิตช์ลดความละเอียดเพื่อใช้งาน)")
+                    emitMessage("เลือก DPI $safe แล้ว (เปิดสวิตช์ปรับ DPI หน้าจอเพื่อใช้งาน)")
                 }
             } finally {
                 _isBusy.value = false
@@ -1136,16 +1107,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 optFpsCapValue = remoteCfg.optFpsCapValue.coerceIn(1, 240),
                                 optPotatoMode = remoteCfg.optPotatoMode,
                                 optPeriodicGc = remoteCfg.optPeriodicGc,
-                                optCompactWindows = remoteCfg.optCompactWindows,
                                 optClearCache = remoteCfg.optClearCache,
                                 optDisableAnimations = remoteCfg.optDisableAnimations,
                                 optScaleDisplay = remoteCfg.optScaleDisplay,
-                                optScaleDisplayPercent = remoteCfg.optScaleDisplayPercent.coerceIn(30, 100),
+                                optDisplayDpi = remoteCfg.optDisplayDpi.coerceIn(240, 1000),
                                 optLightWatchdog = remoteCfg.optLightWatchdog,
                                 optStripTexturesAndClothing = remoteCfg.optStripTexturesAndClothing,
                                 optStripWorldLighting = remoteCfg.optStripWorldLighting,
-                                optKillBackgroundApps = remoteCfg.optKillBackgroundApps,
-                                optTrimCloneMemory = remoteCfg.optTrimCloneMemory,
                                 optDisableOverlayPulse = remoteCfg.optDisableOverlayPulse,
                                 optSlowOverlayStats = remoteCfg.optSlowOverlayStats,
                                 optSlowHeartbeat = remoteCfg.optSlowHeartbeat,
@@ -1801,16 +1769,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     optFpsCapValue = stamped.optFpsCapValue.coerceIn(1, 240),
                     optPotatoMode = stamped.optPotatoMode,
                     optPeriodicGc = stamped.optPeriodicGc,
-                    optCompactWindows = stamped.optCompactWindows,
                     optClearCache = stamped.optClearCache,
                     optDisableAnimations = stamped.optDisableAnimations,
                     optScaleDisplay = stamped.optScaleDisplay,
-                    optScaleDisplayPercent = stamped.optScaleDisplayPercent.coerceIn(30, 100),
+                    optDisplayDpi = stamped.optDisplayDpi.coerceIn(240, 1000),
                     optLightWatchdog = stamped.optLightWatchdog,
                     optStripTexturesAndClothing = stamped.optStripTexturesAndClothing,
                     optStripWorldLighting = stamped.optStripWorldLighting,
-                    optKillBackgroundApps = stamped.optKillBackgroundApps,
-                    optTrimCloneMemory = stamped.optTrimCloneMemory,
                     optDisableOverlayPulse = stamped.optDisableOverlayPulse,
                     optSlowOverlayStats = stamped.optSlowOverlayStats,
                     optSlowHeartbeat = stamped.optSlowHeartbeat,
@@ -1894,11 +1859,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             val rawText = readClipboardTextSafe()
-            val extractedUrl = DeltaKeyHelper.extractHttpUrl(rawText)
-                ?: WatchdogRuntimeHub.getSentKeyLink(packageName).takeIf { it.isNotBlank() }
-                ?: DeltaKeyHelper.sniffRecentKeyLinkFromLogcat()
+            val clipUrl = DeltaKeyHelper.extractHttpUrl(rawText)
+            val clipIsKeyUrl = clipUrl != null && DeltaKeyHelper.isLikelyKeySystemUrl(clipUrl)
+            val cachedUrl = WatchdogRuntimeHub.getSentKeyLink(packageName).takeIf { it.isNotBlank() }
+            val extractedUrl = when {
+                clipIsKeyUrl -> clipUrl
+                cachedUrl != null -> cachedUrl
+                else -> DeltaKeyHelper.sniffRecentKeyLinkFromLogcat()
+            }
             if (extractedUrl == null) {
-                emitMessage("ไม่พบลิงก์ http/https ใน Clipboard หรือ Logcat — กด Copy Link จากหน้า Delta ก่อนแล้วลองอีกครั้ง")
+                val msg = if (clipUrl != null && !clipIsKeyUrl) {
+                    "ลิงก์ใน Clipboard ไม่ใช่ลิงก์ระบบรับคีย์ — กรุณากด Copy Link จากหน้า Delta ก่อนแล้วลองอีกครั้ง"
+                } else {
+                    "ไม่พบลิงก์รับคีย์ใน Clipboard หรือ Logcat (5 นาทีล่าสุด) — กด Copy Link จากหน้า Delta ก่อนแล้วลองอีกครั้ง"
+                }
+                emitMessage(msg)
                 return@launch
             }
 
@@ -1906,31 +1881,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val deviceId = repository.ensureDeviceId()
                 val deviceName = s.deviceName.ifBlank { "Cloud-01" }
-                val acc = accounts.value.firstOrNull { it.packageName == packageName }
-                val rt = WatchdogRuntimeHub.runtimeStates.value[packageName]
-                val displayLabel = rt?.onlineUsername?.ifBlank { null }
-                    ?: acc?.robloxUsername?.ifBlank { null }
-                    ?: acc?.displayLabel
-                    ?: packageName
-                val keyPath = DeltaKeyHelper.findKeyFilePath(packageName).orEmpty()
-                val reqId = FirebaseVaultClient.buildKeyRequestId(deviceId, packageName)
+                val enabledAccounts = accounts.value.filter { it.enabled }
+                val displayLabel = "ทุกจอ (${enabledAccounts.size.coerceAtLeast(1)} จอ)"
+                val reqId = FirebaseVaultClient.buildKeyRequestId(deviceId, KeyRequest.PACKAGE_ALL)
 
                 val req = KeyRequest(
                     id = reqId,
                     deviceId = deviceId,
                     deviceName = deviceName,
-                    packageName = packageName,
+                    packageName = KeyRequest.PACKAGE_ALL,
                     displayLabel = displayLabel,
                     keyLink = extractedUrl,
-                    keyFilePath = keyPath,
+                    keyFilePath = "",
                     keyStatus = KeyRequest.STATUS_LINK_READY,
                     updatedAtMs = System.currentTimeMillis()
                 )
                 FirebaseVaultClient.pushKeyRequest(s.firebaseDbUrl, s.syncPasscode, req)
                     .onSuccess {
+                        enabledAccounts.forEach { WatchdogRuntimeHub.recordSentKeyLink(it.packageName, extractedUrl) }
                         WatchdogRuntimeHub.recordSentKeyLink(packageName, extractedUrl)
-                        WatchdogRuntimeHub.addLog(packageName, "ส่งลิงก์รับคีย์ไปยัง Master แล้ว")
-                        emitMessage("ส่งลิงก์รับคีย์ให้เครื่องหลัก (Master) แล้ว")
+                        WatchdogRuntimeHub.addLog("KEY", "ส่งลิงก์รับคีย์ไปยัง Master แล้ว ($displayLabel)")
+                        emitMessage("ส่งลิงก์รับคีย์ให้เครื่องหลัก (Master) แล้ว — ใช้ได้ทุกจอบนเครื่องนี้")
                     }
                     .onFailure { err ->
                         emitMessage("ส่งลิงก์รับคีย์ไม่สำเร็จ: ${err.message}")

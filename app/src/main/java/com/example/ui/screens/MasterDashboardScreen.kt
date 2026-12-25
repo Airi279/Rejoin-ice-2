@@ -953,7 +953,11 @@ private fun KeyRequestItemCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = if (shortPath.isNotBlank()) "ไฟล์: $shortPath" else request.packageName,
+                        text = when {
+                            request.packageName == KeyRequest.PACKAGE_ALL -> "ใช้ร่วมกันทุกจอบนเครื่องนี้"
+                            shortPath.isNotBlank() -> "ไฟล์: $shortPath"
+                            else -> request.packageName
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = TextMuted,
                         maxLines = 1,

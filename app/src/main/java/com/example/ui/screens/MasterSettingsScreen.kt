@@ -103,13 +103,10 @@ fun MasterSettingsScreen(
     var optPeriodicGcDraft by remember(settings.optPeriodicGc) { mutableStateOf(settings.optPeriodicGc) }
     var optStripTexturesDraft by remember(settings.optStripTexturesAndClothing) { mutableStateOf(settings.optStripTexturesAndClothing) }
     var optStripWorldDraft by remember(settings.optStripWorldLighting) { mutableStateOf(settings.optStripWorldLighting) }
-    var optCompactWindowsDraft by remember(settings.optCompactWindows) { mutableStateOf(settings.optCompactWindows) }
     var optClearCacheDraft by remember(settings.optClearCache) { mutableStateOf(settings.optClearCache) }
-    var optKillBgAppsDraft by remember(settings.optKillBackgroundApps) { mutableStateOf(settings.optKillBackgroundApps) }
-    var optTrimCloneMemDraft by remember(settings.optTrimCloneMemory) { mutableStateOf(settings.optTrimCloneMemory) }
     var optDisableAnimationsDraft by remember(settings.optDisableAnimations) { mutableStateOf(settings.optDisableAnimations) }
     var optScaleDisplayDraft by remember(settings.optScaleDisplay) { mutableStateOf(settings.optScaleDisplay) }
-    var optScaleDisplayPercentDraft by remember(settings.optScaleDisplayPercent) { mutableIntStateOf(settings.optScaleDisplayPercent) }
+    var optDisplayDpiDraft by remember(settings.optDisplayDpi) { mutableIntStateOf(settings.optDisplayDpi) }
     var optDisableOverlayPulseDraft by remember(settings.optDisableOverlayPulse) { mutableStateOf(settings.optDisableOverlayPulse) }
     var optSlowOverlayStatsDraft by remember(settings.optSlowOverlayStats) { mutableStateOf(settings.optSlowOverlayStats) }
     var optSlowHeartbeatDraft by remember(settings.optSlowHeartbeat) { mutableStateOf(settings.optSlowHeartbeat) }
@@ -484,35 +481,11 @@ fun MasterSettingsScreen(
                         )
                         HorizontalDivider(color = OutlineSubtle.copy(alpha = 0.35f))
                         RemoteSwitchRow(
-                            title = "หน้าต่างเล็กสุดเรียงชิดกัน (0px, 60×36)",
-                            subtitle = "ย่อทุกจอเป็นขนาดเล็กสุด 60×36 px เรียงชิดมุมซ้ายบน (ปิดเพื่อขยายเต็มจอ)",
-                            checked = optCompactWindowsDraft,
-                            onChange = { optCompactWindowsDraft = it },
-                            tag = "remote_opt_compact"
-                        )
-                        HorizontalDivider(color = OutlineSubtle.copy(alpha = 0.35f))
-                        RemoteSwitchRow(
                             title = "ล้างแคชตัวโคลนอัตโนมัติ (Root)",
                             subtitle = "ลบเฉพาะ cache/code_cache/logs/http ไม่แตะคุกกี้หรือสคริปต์",
                             checked = optClearCacheDraft,
                             onChange = { optClearCacheDraft = it },
                             tag = "remote_opt_clear_cache"
-                        )
-                        HorizontalDivider(color = OutlineSubtle.copy(alpha = 0.35f))
-                        RemoteSwitchRow(
-                            title = "ปิดแอปเบื้องหลัง & เคลียร์แคช Linux (Root)",
-                            subtitle = "สั่ง am kill-all ตอนเริ่ม และ echo 3 > drop_caches ทุก 5 นาที",
-                            checked = optKillBgAppsDraft,
-                            onChange = { optKillBgAppsDraft = it },
-                            tag = "remote_opt_kill_bg_apps"
-                        )
-                        HorizontalDivider(color = OutlineSubtle.copy(alpha = 0.35f))
-                        RemoteSwitchRow(
-                            title = "สะกิดตัวโคลนคืนแรมอัตโนมัติ (Root)",
-                            subtitle = "ส่ง am send-trim-memory RUNNING_CRITICAL ทุก 2 นาที",
-                            checked = optTrimCloneMemDraft,
-                            onChange = { optTrimCloneMemDraft = it },
-                            tag = "remote_opt_trim_clone_mem"
                         )
                         HorizontalDivider(color = OutlineSubtle.copy(alpha = 0.35f))
                         RemoteSwitchRow(
@@ -525,8 +498,8 @@ fun MasterSettingsScreen(
                         HorizontalDivider(color = OutlineSubtle.copy(alpha = 0.35f))
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             RemoteSwitchRow(
-                                title = "ลดความละเอียดหน้าจอ (เหลือ ~${optScaleDisplayPercentDraft}%) (Root)",
-                                subtitle = "คำนวณจากขนาดจอจริงอัตโนมัติ (คงสัดส่วนเดิม + ปรับ density ให้พอดี)",
+                                title = "ปรับ DPI หน้าจอ (${optDisplayDpiDraft} dp) (Root)",
+                                subtitle = "คำนวณ wm density จากขนาดจอจริง (เหมือนตัวเลือกนักพัฒนา • คืนค่าเมื่อปิด)",
                                 checked = optScaleDisplayDraft,
                                 onChange = { optScaleDisplayDraft = it },
                                 tag = "remote_opt_scale_display"
@@ -537,14 +510,14 @@ fun MasterSettingsScreen(
                                     .horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                listOf(30, 40, 50, 65, 75, 100).forEach { pct ->
-                                    val selected = optScaleDisplayPercentDraft == pct
+                                listOf(400, 500, 600, 700).forEach { dpi ->
+                                    val selected = optDisplayDpiDraft == dpi
                                     OutlinedButton(
-                                        onClick = { optScaleDisplayPercentDraft = pct },
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                        onClick = { optDisplayDpiDraft = dpi },
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                                         modifier = Modifier
                                             .height(34.dp)
-                                            .testTag("remote_scale_pct_$pct"),
+                                            .testTag("remote_display_dpi_$dpi"),
                                         shape = RoundedCornerShape(10.dp),
                                         border = BorderStroke(
                                             1.dp,
@@ -552,7 +525,7 @@ fun MasterSettingsScreen(
                                         )
                                     ) {
                                         Text(
-                                            text = "$pct%",
+                                            text = "$dpi",
                                             fontSize = 11.sp,
                                             color = if (selected) EmeraldPrimary else TextSecondary
                                         )
@@ -625,10 +598,7 @@ fun MasterSettingsScreen(
                                     optPeriodicGcDraft &&
                                     optStripTexturesDraft &&
                                     optStripWorldDraft &&
-                                    optCompactWindowsDraft &&
                                     optClearCacheDraft &&
-                                    optKillBgAppsDraft &&
-                                    optTrimCloneMemDraft &&
                                     optDisableAnimationsDraft &&
                                     optScaleDisplayDraft &&
                                     optDisableOverlayPulseDraft &&
@@ -652,16 +622,13 @@ fun MasterSettingsScreen(
                                         optFpsCapValue = resolvedFps,
                                         optPotatoMode = optPotatoDraft,
                                         optPeriodicGc = optPeriodicGcDraft,
-                                        optCompactWindows = optCompactWindowsDraft,
                                         optClearCache = optClearCacheDraft,
                                         optDisableAnimations = optDisableAnimationsDraft,
                                         optScaleDisplay = optScaleDisplayDraft,
-                                        optScaleDisplayPercent = optScaleDisplayPercentDraft.coerceIn(30, 100),
+                                        optDisplayDpi = optDisplayDpiDraft.coerceIn(240, 1000),
                                         optLightWatchdog = optLightWatchdogDraft,
                                         optStripTexturesAndClothing = optStripTexturesDraft,
                                         optStripWorldLighting = optStripWorldDraft,
-                                        optKillBackgroundApps = optKillBgAppsDraft,
-                                        optTrimCloneMemory = optTrimCloneMemDraft,
                                         optDisableOverlayPulse = optDisableOverlayPulseDraft,
                                         optSlowOverlayStats = optSlowOverlayStatsDraft,
                                         optSlowHeartbeat = optSlowHeartbeatDraft,

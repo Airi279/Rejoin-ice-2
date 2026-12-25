@@ -19,6 +19,7 @@ import java.net.URI
 import java.net.URL
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 
 /**
  * Lightweight Firebase Realtime Database REST client synced strictly under:
@@ -33,7 +34,15 @@ object FirebaseVaultClient {
 
     private const val CONNECT_TIMEOUT_MS = 8_000
     private const val READ_TIMEOUT_MS = 10_000
+    const val DEFAULT_STALE_NODE_TTL_MS = 24 * 60 * 60 * 1000L
     private val PASSCODE_SAFE_REGEX = Regex("""[^A-Za-z0-9_-]""")
+
+    /**
+     * Optional Firebase Auth ID-token supplier for deployments enforcing Firebase Auth Rules.
+     * When null/blank, REST requests continue using the room-scoped path directly.
+     */
+    @Volatile
+    var authTokenProvider: (() -> String?)? = null
 
     fun normalizeAndValidateBaseUrl(rawUrl: String): String? {
         val cleaned = rawUrl.trim().trimEnd('/')
@@ -54,13 +63,17 @@ object FirebaseVaultClient {
         return cleaned.take(64)
     }
 
+    fun isStrongPasscode(raw: String): Boolean = sanitizeKey(raw).length >= 12
+
     private fun buildEndpoint(baseUrl: String, passcode: String, subPath: String): String? {
         val validBase = normalizeAndValidateBaseUrl(baseUrl) ?: return null
         val safeCode = sanitizeKey(passcode)
         if (safeCode.length < 3) return null
         val encodedCode = URLEncoder.encode(safeCode, "UTF-8")
         val normalizedSub = subPath.trimStart('/')
-        return "$validBase/vault/$encodedCode/$normalizedSub.json"
+        val token = authTokenProvider?.invoke()?.trim().orEmpty()
+        val authQuery = if (token.isNotEmpty()) "?auth=${URLEncoder.encode(token, "UTF-8")}" else ""
+        return "$validBase/vault/$encodedCode/$normalizedSub.json$authQuery"
     }
 
     suspend fun testConnection(baseUrl: String, passcode: String): Result<String> = withContext(Dispatchers.IO) {
@@ -84,7 +97,7 @@ object FirebaseVaultClient {
         val url = buildEndpoint(baseUrl, passcode, "accounts/$safeId")
             ?: return@withContext Result.failure(IllegalArgumentException("ยังไม่ได้ตั้งค่าการซิงก์ Firebase"))
         runCatching {
-            request("PUT", url, encodeVaultEntry(entry).toString())
+            request("PUT", url, encodeVaultEntry(entry, passcode).toString())
             Unit
         }
     }
@@ -100,7 +113,7 @@ object FirebaseVaultClient {
         runCatching {
             val patchObj = JSONObject()
             entries.forEach { entry ->
-                patchObj.put(sanitizeKey(entry.id), encodeVaultEntry(entry))
+                patchObj.put(sanitizeKey(entry.id), encodeVaultEntry(entry, passcode))
             }
             request("PATCH", url, patchObj.toString())
             Unit
@@ -136,13 +149,17 @@ object FirebaseVaultClient {
             while (keys.hasNext()) {
                 val key = keys.next()
                 val obj = root.optJSONObject(key) ?: continue
-                val cookie = obj.optString("cookie").trim()
+                val rawCookie = obj.optString("cookie").trim()
+                if (rawCookie.isEmpty()) continue
+                val cookie = CryptoVault.decryptForRoom(rawCookie, passcode).trim()
                 if (cookie.isEmpty()) continue
+                val rawPwd = obj.optString("password", "")
+                val password = if (rawPwd.isEmpty()) "" else CryptoVault.decryptForRoom(rawPwd, passcode)
                 result.add(
                     VaultAccountEntry(
                         id = obj.optString("id", key).ifBlank { key },
                         username = obj.optString("username", ""),
-                        password = obj.optString("password", ""),
+                        password = password,
                         cookie = cookie,
                         category = VaultCategory.fromKey(obj.optString("category")),
                         assignedDevice = obj.optString("assignedDevice", ""),
@@ -350,16 +367,13 @@ object FirebaseVaultClient {
                 .put("optFpsCapValue", config.optFpsCapValue.coerceIn(1, 240))
                 .put("optPotatoMode", config.optPotatoMode)
                 .put("optPeriodicGc", config.optPeriodicGc)
-                .put("optCompactWindows", config.optCompactWindows)
                 .put("optClearCache", config.optClearCache)
                 .put("optDisableAnimations", config.optDisableAnimations)
                 .put("optScaleDisplay", config.optScaleDisplay)
-                .put("optScaleDisplayPercent", config.optScaleDisplayPercent.coerceIn(30, 100))
+                .put("optDisplayDpi", config.optDisplayDpi.coerceIn(240, 1000))
                 .put("optLightWatchdog", config.optLightWatchdog)
                 .put("optStripTexturesAndClothing", config.optStripTexturesAndClothing)
                 .put("optStripWorldLighting", config.optStripWorldLighting)
-                .put("optKillBackgroundApps", config.optKillBackgroundApps)
-                .put("optTrimCloneMemory", config.optTrimCloneMemory)
                 .put("optDisableOverlayPulse", config.optDisableOverlayPulse)
                 .put("optSlowOverlayStats", config.optSlowOverlayStats)
                 .put("optSlowHeartbeat", config.optSlowHeartbeat)
@@ -400,16 +414,13 @@ object FirebaseVaultClient {
                 optFpsCapValue = obj.optInt("optFpsCapValue", 5).coerceIn(1, 240),
                 optPotatoMode = obj.optBoolean("optPotatoMode", optDefault),
                 optPeriodicGc = obj.optBoolean("optPeriodicGc", optDefault),
-                optCompactWindows = obj.optBoolean("optCompactWindows", optDefault),
                 optClearCache = obj.optBoolean("optClearCache", optDefault),
                 optDisableAnimations = obj.optBoolean("optDisableAnimations", optDefault),
                 optScaleDisplay = obj.optBoolean("optScaleDisplay", false),
-                optScaleDisplayPercent = obj.optInt("optScaleDisplayPercent", 100).coerceIn(30, 100),
+                optDisplayDpi = obj.optInt("optDisplayDpi", 400).coerceIn(240, 1000),
                 optLightWatchdog = obj.optBoolean("optLightWatchdog", optDefault),
                 optStripTexturesAndClothing = obj.optBoolean("optStripTexturesAndClothing", optDefault),
                 optStripWorldLighting = obj.optBoolean("optStripWorldLighting", optDefault),
-                optKillBackgroundApps = obj.optBoolean("optKillBackgroundApps", optDefault),
-                optTrimCloneMemory = obj.optBoolean("optTrimCloneMemory", optDefault),
                 optDisableOverlayPulse = obj.optBoolean("optDisableOverlayPulse", optDefault),
                 optSlowOverlayStats = obj.optBoolean("optSlowOverlayStats", optDefault),
                 optSlowHeartbeat = obj.optBoolean("optSlowHeartbeat", optDefault),
@@ -439,7 +450,7 @@ object FirebaseVaultClient {
         val url = buildEndpoint(baseUrl, passcode, "deliveries/$safeDev/$safeId")
             ?: return@withContext Result.failure(IllegalArgumentException("ยังไม่ได้ตั้งค่าการซิงก์ Firebase"))
         runCatching {
-            request("PUT", url, encodeVaultEntry(entry).toString())
+            request("PUT", url, encodeVaultEntry(entry, passcode).toString())
             Unit
         }
     }
@@ -461,13 +472,17 @@ object FirebaseVaultClient {
             while (keys.hasNext()) {
                 val key = keys.next()
                 val obj = root.optJSONObject(key) ?: continue
-                val cookie = obj.optString("cookie", "")
+                val rawCookie = obj.optString("cookie", "").trim()
+                if (rawCookie.isEmpty()) continue
+                val cookie = CryptoVault.decryptForRoom(rawCookie, passcode).trim()
                 if (cookie.length < 15) continue
+                val rawPwd = obj.optString("password", "")
+                val password = if (rawPwd.isEmpty()) "" else CryptoVault.decryptForRoom(rawPwd, passcode)
                 result.add(
                     VaultAccountEntry(
                         id = obj.optString("id", key),
                         username = obj.optString("username", ""),
-                        password = obj.optString("password", ""),
+                        password = password,
                         cookie = cookie,
                         category = VaultCategory.fromKey(obj.optString("category")),
                         assignedDevice = obj.optString("assignedDevice", ""),
@@ -504,9 +519,13 @@ object FirebaseVaultClient {
      * - Worker writes delta_key via Root and deletes both transient nodes immediately.
      */
     fun buildKeyRequestId(deviceId: String, packageName: String): String {
-        val safeDev = sanitizeKey(deviceId).take(28)
-        val safePkg = sanitizeKey(packageName).take(35)
-        return "${safeDev}_${safePkg}"
+        val safeDev = sanitizeKey(deviceId).take(20)
+        val safePkg = sanitizeKey(packageName).take(20)
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest("${deviceId.trim()}|${packageName.trim()}".toByteArray(StandardCharsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+            .take(12)
+        return "${safeDev}_${safePkg}_$digest"
     }
 
     suspend fun pushKeyRequest(
@@ -524,7 +543,7 @@ object FirebaseVaultClient {
                 .put("deviceName", keyRequest.deviceName)
                 .put("packageName", keyRequest.packageName)
                 .put("displayLabel", keyRequest.displayLabel)
-                .put("keyLink", keyRequest.keyLink.trim().take(1024))
+                .put("keyLink", keyRequest.keyLink.trim().take(2048))
                 .put("keyFilePath", keyRequest.keyFilePath.trim().take(512))
                 .put("keyStatus", keyRequest.keyStatus)
                 .put("updatedAtMs", keyRequest.updatedAtMs)
@@ -592,11 +611,15 @@ object FirebaseVaultClient {
         val url = buildEndpoint(baseUrl, passcode, "keyReplies/$safeDev/$safePkg")
             ?: return@withContext Result.failure(IllegalArgumentException("ยังไม่ได้ตั้งค่าการซิงก์ Firebase"))
         runCatching {
+            val safeTargetPath = reply.targetPath.trim().take(512).let { p ->
+                if (p.contains("..") || p.contains('\n') || p.contains('\r')) "" else p
+            }
+            val encKey = CryptoVault.encryptForRoom(reply.keyValue.trim(), passcode)
             val payload = JSONObject()
                 .put("deviceId", reply.deviceId)
                 .put("packageName", reply.packageName)
-                .put("keyValue", reply.keyValue)
-                .put("targetPath", reply.targetPath)
+                .put("keyValue", encKey)
+                .put("targetPath", safeTargetPath)
                 .put("createdAtMs", reply.createdAtMs)
             request("PUT", url, payload.toString())
             Unit
@@ -621,14 +644,19 @@ object FirebaseVaultClient {
                 val key = keys.next()
                 val obj = root.optJSONObject(key) ?: continue
                 val pkg = obj.optString("packageName", "").trim()
-                val keyVal = obj.optString("keyValue", "").trim()
-                if (pkg.isEmpty() || keyVal.isEmpty()) continue
+                val rawKeyVal = obj.optString("keyValue", "").trim()
+                if (pkg.isEmpty() || rawKeyVal.isEmpty()) continue
+                val keyVal = CryptoVault.decryptForRoom(rawKeyVal, passcode).trim()
+                if (keyVal.isEmpty()) continue
+                val safeTargetPath = obj.optString("targetPath", "").trim().take(512).let { p ->
+                    if (p.contains("..") || p.contains('\n') || p.contains('\r')) "" else p
+                }
                 result.add(
                     KeyReply(
                         deviceId = obj.optString("deviceId", deviceId),
                         packageName = pkg,
                         keyValue = keyVal,
-                        targetPath = obj.optString("targetPath", ""),
+                        targetPath = safeTargetPath,
                         createdAtMs = obj.optLong("createdAtMs", 0L)
                     )
                 )
@@ -653,12 +681,95 @@ object FirebaseVaultClient {
         }
     }
 
-    private fun encodeVaultEntry(entry: VaultAccountEntry): JSONObject =
+    /**
+     * Removes expired transient nodes (`keyRequests`, `keyReplies`, `deliveries`) older than
+     * [maxAgeMs] so stale secrets never accumulate on Firebase if a device goes offline.
+     */
+    suspend fun cleanupStaleNodes(
+        baseUrl: String,
+        passcode: String,
+        maxAgeMs: Long = DEFAULT_STALE_NODE_TTL_MS
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        if (normalizeAndValidateBaseUrl(baseUrl) == null || sanitizeKey(passcode).length < 3) {
+            return@withContext Result.success(0)
+        }
+        runCatching {
+            val cutoff = System.currentTimeMillis() - maxAgeMs
+            var deleted = 0
+
+            // 1. Stale keyRequests
+            buildEndpoint(baseUrl, passcode, "keyRequests")?.let { url ->
+                val body = request("GET", url, null)
+                if (body.isNotBlank() && body != "null") {
+                    val root = JSONObject(body)
+                    val keys = root.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val ts = root.optJSONObject(k)?.optLong("updatedAtMs", 0L) ?: 0L
+                        if (ts in 1 until cutoff) {
+                            deleteKeyRequest(baseUrl, passcode, k)
+                            deleted++
+                        }
+                    }
+                }
+            }
+
+            // 2. Stale keyReplies/{devId}/{pkg}
+            buildEndpoint(baseUrl, passcode, "keyReplies")?.let { url ->
+                val body = request("GET", url, null)
+                if (body.isNotBlank() && body != "null") {
+                    val root = JSONObject(body)
+                    val devKeys = root.keys()
+                    while (devKeys.hasNext()) {
+                        val dev = devKeys.next()
+                        val pkgMap = root.optJSONObject(dev) ?: continue
+                        val pkgKeys = pkgMap.keys()
+                        while (pkgKeys.hasNext()) {
+                            val pkgKey = pkgKeys.next()
+                            val ts = pkgMap.optJSONObject(pkgKey)?.optLong("createdAtMs", 0L) ?: 0L
+                            if (ts in 1 until cutoff) {
+                                buildEndpoint(baseUrl, passcode, "keyReplies/${sanitizeKey(dev)}/${sanitizeKey(pkgKey)}")?.let { delUrl ->
+                                    request("DELETE", delUrl, null)
+                                    deleted++
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. Stale deliveries/{devId}/{entryId}
+            buildEndpoint(baseUrl, passcode, "deliveries")?.let { url ->
+                val body = request("GET", url, null)
+                if (body.isNotBlank() && body != "null") {
+                    val root = JSONObject(body)
+                    val devKeys = root.keys()
+                    while (devKeys.hasNext()) {
+                        val dev = devKeys.next()
+                        val entryMap = root.optJSONObject(dev) ?: continue
+                        val entryKeys = entryMap.keys()
+                        while (entryKeys.hasNext()) {
+                            val entryKey = entryKeys.next()
+                            val ts = entryMap.optJSONObject(entryKey)?.optLong("updatedAtMs", 0L) ?: 0L
+                            if (ts in 1 until cutoff) {
+                                deleteDelivery(baseUrl, passcode, dev, entryKey)
+                                deleted++
+                            }
+                        }
+                    }
+                }
+            }
+
+            deleted
+        }
+    }
+
+    private fun encodeVaultEntry(entry: VaultAccountEntry, passcode: String): JSONObject =
         JSONObject()
             .put("id", entry.id)
             .put("username", entry.username)
-            .put("password", entry.password)
-            .put("cookie", entry.cookie)
+            .put("password", if (entry.password.isEmpty()) "" else CryptoVault.encryptForRoom(entry.password, passcode))
+            .put("cookie", if (entry.cookie.isEmpty()) "" else CryptoVault.encryptForRoom(entry.cookie, passcode))
             .put("category", entry.category.key)
             .put("assignedDevice", entry.assignedDevice)
             .put("assignedPackage", entry.assignedPackage)

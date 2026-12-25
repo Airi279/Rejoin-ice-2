@@ -205,40 +205,46 @@ object AutoexecInstaller {
                     appendLine("            ws.DescendantAdded:Connect(function(inst) pcall(stripFx, inst) end)")
                 }
                 if (hideCoreGuiAndReassert3d) {
-                    appendLine("            local function applyHideAllUi()")
+                    appendLine("            local trackedGuis = setmetatable({}, { __mode = \"k\" })")
+                    appendLine("            local function hideGuiObj(g)")
+                    appendLine("                if g:IsA(\"LayerCollector\") then")
+                    appendLine("                    trackedGuis[g] = true")
+                    appendLine("                    if g.Enabled then pcall(function() g.Enabled = false end) end")
+                    appendLine("                end")
+                    appendLine("            end")
+                    appendLine("            local function applyHideAllUi(fullScan)")
                     appendLine("                pcall(function()")
                     appendLine("                    local sg = game:GetService(\"StarterGui\")")
                     appendLine("                    sg:SetCoreGuiEnabled(Enum.CoreGuiType.All, false)")
                     appendLine("                    pcall(function() sg:SetCore(\"TopbarEnabled\", false) end)")
                     appendLine("                end)")
                     appendLine("                pcall(function()")
-                    appendLine("                    local lp = game:GetService(\"Players\").LocalPlayer")
-                    appendLine("                    local pg = lp and lp:FindFirstChildOfClass(\"PlayerGui\")")
-                    appendLine("                    if not pg then return end")
-                    appendLine("                    for _, g in ipairs(pg:GetDescendants()) do")
-                    appendLine("                        if g:IsA(\"LayerCollector\") and g.Enabled then")
-                    appendLine("                            g.Enabled = false")
+                    appendLine("                    if fullScan then")
+                    appendLine("                        local lp = game:GetService(\"Players\").LocalPlayer")
+                    appendLine("                        local pg = lp and lp:FindFirstChildOfClass(\"PlayerGui\")")
+                    appendLine("                        if pg then")
+                    appendLine("                            for _, g in ipairs(pg:GetDescendants()) do hideGuiObj(g) end")
+                    appendLine("                        end")
+                    appendLine("                    else")
+                    appendLine("                        for g in pairs(trackedGuis) do")
+                    appendLine("                            if g.Parent and g.Enabled then pcall(function() g.Enabled = false end) end")
                     appendLine("                        end")
                     appendLine("                    end")
                     appendLine("                end)")
                     appendLine("            end")
-                    appendLine("            applyHideAllUi()")
+                    appendLine("            applyHideAllUi(true)")
                     appendLine("            task.spawn(function()")
                     appendLine("                local players = game:GetService(\"Players\")")
                     appendLine("                local lp = players.LocalPlayer or players.PlayerAdded:Wait()")
                     appendLine("                local pg = lp:WaitForChild(\"PlayerGui\", 30)")
                     appendLine("                if pg then")
-                    appendLine("                    applyHideAllUi()")
-                    appendLine("                    pg.DescendantAdded:Connect(function(g)")
-                    appendLine("                        if g:IsA(\"LayerCollector\") then")
-                    appendLine("                            pcall(function() g.Enabled = false end)")
-                    appendLine("                        end")
-                    appendLine("                    end)")
+                    appendLine("                    applyHideAllUi(true)")
+                    appendLine("                    pg.DescendantAdded:Connect(hideGuiObj)")
                     appendLine("                end")
                     appendLine("            end)")
                     appendLine("            task.spawn(function()")
                     appendLine("                while task.wait(15) do")
-                    appendLine("                    applyHideAllUi()")
+                    appendLine("                    applyHideAllUi(false)")
                     if (disable3dRender) {
                         appendLine("                    pcall(function() game:GetService(\"RunService\"):Set3dRenderingEnabled(false) end)")
                     }
@@ -287,7 +293,11 @@ object AutoexecInstaller {
         local localPlayer = clone_gate()
 $optimizerBlock
         local ENDPOINT = "http://127.0.0.1:8080/heartbeat"
+        local DISCONNECT_ENDPOINT = "http://127.0.0.1:8080/disconnect"
         local INTERVAL = $heartbeatIntervalSec
+        local GuiService = game:GetService("GuiService")
+        local CoreGui = game:GetService("CoreGui")
+        local disconnectReported = false
 
         local function urlEncode(str)
             local s = tostring(str or "")
@@ -306,7 +316,95 @@ $optimizerBlock
             return DEFAULT_PACKAGE
         end
 
+        local function isDisconnected()
+            local okCode, codeVal = pcall(function()
+                local c = GuiService:GetErrorCode()
+                return c and c.Value or 0
+            end)
+            if okCode and type(codeVal) == "number" and codeVal ~= 0 then
+                return true
+            end
+            local okMsg, msg = pcall(function()
+                return GuiService:GetErrorMessage()
+            end)
+            if okMsg and type(msg) == "string" and msg ~= "" then
+                return true
+            end
+            local okPrompt, hasPrompt = pcall(function()
+                local pg = CoreGui:FindFirstChild("RobloxPromptGui")
+                local overlay = pg and pg:FindFirstChild("promptOverlay")
+                local err = overlay and overlay:FindFirstChild("ErrorPrompt")
+                return err ~= nil and err.Visible ~= false
+            end)
+            return okPrompt and hasPrompt == true
+        end
+
+        local function sendDisconnectAndStop()
+            if disconnectReported then return end
+            disconnectReported = true
+            getgenv()._ICE_CREAM_HB_RUNNING = false
+            local pkg = getPackageName()
+            local uname = tostring(localPlayer.Name or "")
+            local uid = tostring(localPlayer.UserId or "")
+            local pid = tostring(game.PlaceId or "")
+            local payload = HttpService:JSONEncode({
+                packageName = pkg,
+                username = uname,
+                userId = uid,
+                placeId = pid
+            })
+            local sentOk = false
+            if req then
+                local ok = pcall(function()
+                    req({
+                        Url = DISCONNECT_ENDPOINT,
+                        Method = "POST",
+                        Headers = {
+                            ["Content-Type"] = "application/json",
+                            ["Connection"] = "close"
+                        },
+                        Body = payload
+                    })
+                end)
+                if ok then sentOk = true end
+            end
+            if not sentOk then
+                local q = DISCONNECT_ENDPOINT
+                    .. "?packageName=" .. urlEncode(pkg)
+                    .. "&username=" .. urlEncode(uname)
+                    .. "&userId=" .. urlEncode(uid)
+                    .. "&placeId=" .. urlEncode(pid)
+                pcall(function()
+                    if req then req({ Url = q, Method = "GET" })
+                    else game:HttpGet(q, true) end
+                end)
+            end
+        end
+
+        pcall(function()
+            GuiService.ErrorMessageChanged:Connect(function(msg)
+                if type(msg) == "string" and msg ~= "" then
+                    task.spawn(sendDisconnectAndStop)
+                end
+            end)
+        end)
+        pcall(function()
+            local pg = CoreGui:WaitForChild("RobloxPromptGui", 15)
+            local overlay = pg and pg:WaitForChild("promptOverlay", 15)
+            if overlay then
+                overlay.ChildAdded:Connect(function(child)
+                    if child.Name == "ErrorPrompt" then
+                        task.spawn(sendDisconnectAndStop)
+                    end
+                end)
+            end
+        end)
+
         local function sendHeartbeat()
+            if isDisconnected() then
+                sendDisconnectAndStop()
+                return
+            end
             local pkg = getPackageName()
             local uname = tostring(localPlayer.Name or "")
             local uid = tostring(localPlayer.UserId or "")
@@ -367,6 +465,7 @@ $optimizerBlock
         task.spawn(function()
             while getgenv()._ICE_CREAM_HB_RUNNING do
                 pcall(sendHeartbeat)
+                if not getgenv()._ICE_CREAM_HB_RUNNING then break end
                 task.wait(INTERVAL)
             end
         end)

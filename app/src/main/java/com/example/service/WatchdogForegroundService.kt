@@ -13,6 +13,7 @@ import android.content.pm.ServiceInfo
 import android.graphics.Rect
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import java.io.File
 import androidx.core.app.NotificationCompat
 import com.example.MainActivity
@@ -37,6 +38,7 @@ import com.example.system.DeltaKeyHelper
 import com.example.system.FirebaseVaultClient
 import com.example.system.RobloxLauncher
 import com.example.system.RootHelper
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -131,12 +133,12 @@ class WatchdogForegroundService : Service() {
     private var overlayTickerJob: Job? = null
     private var launchAllJob: Job? = null
     private var workerSyncJob: Job? = null
-    private val lastSyncedFarmingIds = mutableSetOf<String>()
-    private val lastCookieLogKey = mutableMapOf<String, String>()
-    private val lastCookieCheckMs = mutableMapOf<String, Long>()
-    private val lastCookieCheckResult = mutableMapOf<String, CloneStatus>()
-    private val lastInvalidTargetCategory = mutableMapOf<String, VaultCategory>()
-    private val processFirstSeenMs = mutableMapOf<String, Long>()
+    private val lastSyncedFarmingIds: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    private val lastCookieLogKey = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val lastCookieCheckMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val lastCookieCheckResult = java.util.concurrent.ConcurrentHashMap<String, CloneStatus>()
+    private val lastInvalidTargetCategory = java.util.concurrent.ConcurrentHashMap<String, VaultCategory>()
+    private val processFirstSeenMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val cookieCheckThrottleMs = 60_000L
     private var lastSysStatsSampleMs = 0L
     private var lastCpuTotal = 0L
@@ -147,19 +149,31 @@ class WatchdogForegroundService : Service() {
     private var displayTweaksApplied = false
     private var refreshRateApplied = false
     private var landscapeLockedByWatchdog = false
-    private var appliedScalePercent = 100
+    private var appliedDisplayDpi = 400
     private var cacheClearedForOpt = false
-    private var bgAppsKilledForOpt = false
-    private var lastDropCachesMs = 0L
-    private val dropCachesIntervalMs = 5 * 60_000L
-    private var lastTrimMemMs = 0L
-    private val trimMemIntervalMs = 2 * 60_000L
     private var activeLaunchPackages: Set<String>? = null
-    private val lastKeyRequestPushMs = mutableMapOf<String, Long>()
+    private val forcedDisconnectPackages: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    private val activeRejoinPackages: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    private val lastLaunchAttemptMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val autoRejoinCooldownMs = 8_000L
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var keepAliveTweaksApplied = false
+    private val lastKeyRequestPushMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val keyReplyRetryCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val maxKeyReplyWriteRetries = 3
     private val keyRequestThrottleMs = 60_000L
+    private var lastStaleCleanupMs = 0L
+    private val staleCleanupIntervalMs = 30 * 60_000L
     private var clipboardAppOpAttempted = false
+    @Volatile
     private var lastAutoCapturedUrl = ""
+    @Volatile
     private var lastListenerPushedUrl = ""
+    @Volatile
+    private var lastListenerPushedMs = 0L
+    private val listenerDedupCooldownMs = 15_000L
+    private val lastKeyCloneSyncMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val keyCloneSyncCooldownMs = 2 * 60_000L
     private var lastPushedWorkerSig = ""
     private var lastWorkerPushMs = 0L
     private var workerConfigPulledOnStart = false
@@ -174,6 +188,9 @@ class WatchdogForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         repository = AppPreferencesRepository(applicationContext)
+        serviceScope.launch {
+            runCatching { repository.ensureSecretsEncrypted() }
+        }
         createNotificationChannel()
         clipboardManager = runCatching {
             applicationContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -201,6 +218,7 @@ class WatchdogForegroundService : Service() {
                     }
                     val prevStatus = WatchdogRuntimeHub.runtimeStates.value[targetPkg]?.status
                     WatchdogRuntimeHub.recordHeartbeat(targetPkg, payload)
+                    forcedDisconnectPackages.remove(targetPkg)
                     lastCookieLogKey.remove(targetPkg)
                     if (prevStatus != CloneStatus.IN_GAME) {
                         WatchdogRuntimeHub.addLog(
@@ -208,8 +226,14 @@ class WatchdogForegroundService : Service() {
                             "รับสัญญาณ Heartbeat สำเร็จ (${payload.username.ifBlank { targetPkg }} • เข้าเกมแล้ว)"
                         )
                     }
-                    repository.updateKnownUsername(targetPkg, payload.username, payload.userId)
                     val acc = enabled.firstOrNull { it.packageName == targetPkg }
+                    val needSaveIdentity = acc != null && (
+                        (payload.username.isNotBlank() && payload.username != acc.robloxUsername) ||
+                            (payload.userId.isNotBlank() && payload.userId != acc.robloxUserId)
+                        )
+                    if (needSaveIdentity) {
+                        repository.updateKnownUsername(targetPkg, payload.username, payload.userId)
+                    }
                     val settings = repository.settingsFlow.first()
                     if (prevStatus != CloneStatus.IN_GAME) {
                         clearPendingKeyRequestIfNeeded(targetPkg, settings)
@@ -225,6 +249,22 @@ class WatchdogForegroundService : Service() {
                         )
                     }
                     pushOverlayRowsSnapshot()
+                }
+            },
+            onDisconnect = { payload ->
+                serviceScope.launch {
+                    val enabled = repository.accountsFlow.first().filter { it.enabled }
+                    val targetPkg = WatchdogRuntimeHub.resolveTargetPackage(payload, enabled) ?: return@launch
+                    forcedDisconnectPackages.add(targetPkg)
+                    processFirstSeenMs.remove(targetPkg)
+                    WatchdogRuntimeHub.recordDisconnect(targetPkg)
+                    WatchdogRuntimeHub.addLog(
+                        targetPkg,
+                        "ตรวจพบหน้าจอหลุดจากเกม (Disconnect) -> เตรียม Rejoin ทันที",
+                        isError = true
+                    )
+                    pushOverlayRowsSnapshot()
+                    pushWorkerSnapshotIfNeeded(repository.settingsFlow.first())
                 }
             },
             onLog = { message, isError ->
@@ -341,15 +381,40 @@ class WatchdogForegroundService : Service() {
         }
     }
 
+    private fun acquireWakeLock() {
+        runCatching {
+            val wl = wakeLock ?: (getSystemService(Context.POWER_SERVICE) as? PowerManager)
+                ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "icecream:watchdog")
+                ?.apply { setReferenceCounted(false) }
+                ?.also { wakeLock = it }
+            if (wl != null && !wl.isHeld) {
+                wl.acquire()
+            }
+        }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching {
+            wakeLock?.let { if (it.isHeld) it.release() }
+        }
+        wakeLock = null
+    }
+
     private fun startOverlayTicker() {
         if (overlayTickerJob?.isActive == true) return
         overlayTickerJob = serviceScope.launch {
             while (isActive) {
-                val slowStats = runCatching { repository.settingsFlow.first().optSlowOverlayStats }.getOrDefault(true)
-                if (WatchdogRuntimeHub.isOverlayShowing.value) {
-                    pushOverlayRowsSnapshot()
+                try {
+                    val slowStats = runCatching { repository.settingsFlow.first().optSlowOverlayStats }.getOrDefault(true)
+                    if (WatchdogRuntimeHub.isOverlayShowing.value) {
+                        pushOverlayRowsSnapshot()
+                    }
+                    delay(if (slowStats) 3_000L else 1_000L)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    delay(3_000L)
                 }
-                delay(if (slowStats) 3_000L else 1_000L)
             }
         }
     }
@@ -484,32 +549,57 @@ class WatchdogForegroundService : Service() {
 
     private fun startWatchdogLoop(skipInitialTile: Boolean = false) {
         if (watchdogJob?.isActive == true) return
+        acquireWakeLock()
         WatchdogRuntimeHub.setWatchdogRunning(true)
         WatchdogRuntimeHub.addLog("WATCHDOG", "เริ่มเฝ้าดูตัวโคลนอัตโนมัติ")
 
         watchdogJob = serviceScope.launch {
             // Prepare permissions and tile already-open clones automatically on Start
-            val initialSettings = repository.settingsFlow.first()
-            val initialRooted = WatchdogRuntimeHub.isRooted.value ?: RootHelper.isRooted().also {
-                WatchdogRuntimeHub.setRooted(it)
-            }
-            if (initialRooted && !clipboardAppOpAttempted) {
-                clipboardAppOpAttempted = true
-                DeltaKeyHelper.grantBackgroundClipboardPermission(applicationContext.packageName)
-            }
-            if (initialRooted && !landscapeLockedByWatchdog) {
-                if (RootHelper.lockLandscapeOnce()) {
-                    landscapeLockedByWatchdog = true
-                    WatchdogRuntimeHub.addLog("OPT", "ล็อกหน้าจอแนวนอนค้างไว้แล้ว (จะคืนค่าเมื่อกดหยุด)")
+            try {
+                val initialSettings = repository.settingsFlow.first()
+                val initialRooted = WatchdogRuntimeHub.isRooted.value ?: RootHelper.isRooted().also {
+                    WatchdogRuntimeHub.setRooted(it)
                 }
-            }
-            if (!skipInitialTile && initialRooted && initialSettings.autoTileWindows && !WatchdogRuntimeHub.isLaunchingAll.value) {
-                val enabledPkgs = repository.accountsFlow.first().filter { it.enabled }.map { it.packageName }
-                RootHelper.disableFreeformWindowSupport()
-                RootHelper.clearStuckFreeformTasks(enabledPkgs)
+                if (initialRooted && !keepAliveTweaksApplied) {
+                    keepAliveTweaksApplied = true
+                    val myPkg = applicationContext.packageName
+                    val myPid = android.os.Process.myPid()
+                    RootHelper.runSuCommand(
+                        "dumpsys deviceidle whitelist +$myPkg 2>/dev/null || true; echo -500 > /proc/$myPid/oom_score_adj 2>/dev/null || true",
+                        timeoutSec = 5L
+                    )
+                }
+                if (initialRooted && !clipboardAppOpAttempted) {
+                    clipboardAppOpAttempted = true
+                    DeltaKeyHelper.grantBackgroundClipboardPermission(applicationContext.packageName)
+                }
+                if (initialRooted && !landscapeLockedByWatchdog) {
+                    if (RootHelper.lockLandscapeOnce()) {
+                        landscapeLockedByWatchdog = true
+                        WatchdogRuntimeHub.addLog("OPT", "ล็อกหน้าจอแนวนอนค้างไว้แล้ว (จะคืนค่าเมื่อกดหยุด)")
+                    }
+                }
+                if (!skipInitialTile && initialRooted && initialSettings.autoTileWindows && !WatchdogRuntimeHub.isLaunchingAll.value) {
+                    val enabledPkgs = repository.accountsFlow.first().filter { it.enabled }.map { it.packageName }
+                    RootHelper.disableFreeformWindowSupport()
+                    RootHelper.clearStuckFreeformTasks(enabledPkgs)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                WatchdogRuntimeHub.addLog("WATCHDOG", "เตรียมระบบเริ่มต้นขัดข้อง (จะทำงานต่อ): ${e.message}", isError = true)
             }
 
             while (isActive) {
+                try {
+                acquireWakeLock()
+                if (!httpServer.isRunning.value) {
+                    val restarted = httpServer.start()
+                    WatchdogRuntimeHub.setServerRunning(restarted)
+                    if (restarted) {
+                        WatchdogRuntimeHub.addLog("SERVER", "รีสตาร์ท Local HTTP Server :8080 อัตโนมัติแล้ว")
+                    }
+                }
                 val settings = repository.settingsFlow.first()
                 syncOverlayVisibility()
                 val allEnabled = repository.accountsFlow.first().filter { it.enabled }
@@ -532,34 +622,6 @@ class WatchdogForegroundService : Service() {
                 }
 
                 val nowMs = System.currentTimeMillis()
-                if (rooted && settings.optKillBackgroundApps && !bgAppsKilledForOpt) {
-                    val ok = RootHelper.killBackgroundAndDropCaches()
-                    bgAppsKilledForOpt = true
-                    lastDropCachesMs = nowMs
-                    WatchdogRuntimeHub.addLog(
-                        "OPT",
-                        if (ok) "ปิดแอปเบื้องหลังและล้างแคช Linux แล้ว (am kill-all + drop_caches)"
-                        else "ส่งคำสั่งปิดแอปเบื้องหลังแล้ว (บางคำสั่งถูกระบบข้าม)",
-                        isError = !ok
-                    )
-                } else if (rooted && settings.optKillBackgroundApps && (nowMs - lastDropCachesMs >= dropCachesIntervalMs)) {
-                    lastDropCachesMs = nowMs
-                    if (RootHelper.dropLinuxCaches()) {
-                        WatchdogRuntimeHub.addLog("OPT", "ล้างแคช Linux ตามรอบแล้ว (drop_caches ทุก 5 นาที)")
-                    }
-                } else if (!settings.optKillBackgroundApps) {
-                    bgAppsKilledForOpt = false
-                    lastDropCachesMs = 0L
-                }
-
-                if (rooted && settings.optTrimCloneMemory && (nowMs - lastTrimMemMs >= trimMemIntervalMs)) {
-                    val trimmed = RootHelper.trimCloneMemory(accounts.map { it.packageName })
-                    lastTrimMemMs = nowMs
-                    if (trimmed > 0) {
-                        WatchdogRuntimeHub.addLog("OPT", "สะกิดคืนแรมตัวโคลนแล้ว ($trimmed จอ • RUNNING_CRITICAL)")
-                    }
-                }
-
                 if (rooted && settings.optDisableAnimations && !animTweaksApplied) {
                     RootHelper.applySystemTweaks(disableAnimations = true, scaleDisplay = false)
                     animTweaksApplied = true
@@ -570,17 +632,17 @@ class WatchdogForegroundService : Service() {
                     WatchdogRuntimeHub.addLog("OPT", "คืนค่าอนิเมชันระบบ Android เดิมแล้ว")
                 }
 
-                if (rooted && settings.optScaleDisplay && settings.optScaleDisplayPercent < 100 && (!displayTweaksApplied || appliedScalePercent != settings.optScaleDisplayPercent)) {
-                    val pct = settings.optScaleDisplayPercent.coerceIn(30, 100)
-                    RootHelper.applySystemTweaks(disableAnimations = false, scaleDisplay = true, scalePercent = pct)
+                if (rooted && settings.optScaleDisplay && (!displayTweaksApplied || appliedDisplayDpi != settings.optDisplayDpi)) {
+                    val dpi = settings.optDisplayDpi.coerceIn(240, 1000)
+                    RootHelper.applySystemTweaks(disableAnimations = false, scaleDisplay = true, displayDpi = dpi)
                     displayTweaksApplied = true
-                    appliedScalePercent = pct
-                    WatchdogRuntimeHub.addLog("OPT", "ลดความละเอียดหน้าจอลง ~${pct}% แล้ว")
-                } else if (rooted && (!settings.optScaleDisplay || settings.optScaleDisplayPercent >= 100) && displayTweaksApplied) {
+                    appliedDisplayDpi = dpi
+                    WatchdogRuntimeHub.addLog("OPT", "ปรับ DPI หน้าจอเป็น $dpi แล้ว")
+                } else if (rooted && !settings.optScaleDisplay && displayTweaksApplied) {
                     RootHelper.restoreDisplaySize()
                     displayTweaksApplied = false
-                    appliedScalePercent = 100
-                    WatchdogRuntimeHub.addLog("OPT", "คืนค่าขนาดหน้าจอเดิมแล้ว (100%)")
+                    appliedDisplayDpi = 400
+                    WatchdogRuntimeHub.addLog("OPT", "คืนค่า DPI หน้าจอเดิมแล้ว")
                 }
 
                 if (rooted && settings.optLockRefreshRate && !refreshRateApplied) {
@@ -598,73 +660,127 @@ class WatchdogForegroundService : Service() {
                     RootHelper.computeGridBounds(
                         applicationContext,
                         accounts.size,
-                        forceLandscape = true,
-                        compact = settings.optCompactWindows
+                        forceLandscape = true
                     )
                 } else {
                     emptyList()
                 }
 
+                val runningSnapshot = if (rooted && settings.checkMethod != CheckMethod.HEARTBEAT) {
+                    RootHelper.getRunningPackages(accounts.map { it.packageName })
+                } else {
+                    null
+                }
+
+                val keyRequiredPkgs = mutableSetOf<String>()
                 var onlineCount = 0
                 var keyCount = 0
                 var initialStatePopulated = false
                 accounts.forEachIndexed { idx, account ->
-                    val prevStatus = WatchdogRuntimeHub.runtimeStates.value[account.packageName]?.status
-                    val status = evaluateAccountStatus(account, settings, rooted)
-                    if (prevStatus == null) {
-                        initialStatePopulated = true
-                    }
-                    when (status) {
-                        CloneStatus.IN_GAME -> onlineCount++
-                        CloneStatus.KEY_REQUIRED -> {
-                            keyCount++
-                            // Never swap cookie or restart when Executor Key is awaited
-                            if (rooted) {
-                                if (settings.isSyncConfigured) {
-                                    maybePushKeyRequest(account, settings)
-                                } else if (WatchdogRuntimeHub.getSentKeyLink(account.packageName).isBlank()) {
-                                    val autoLink = tryAutoCaptureKeyLink()
-                                    if (autoLink.isNotBlank() && autoLink != lastAutoCapturedUrl) {
-                                        lastAutoCapturedUrl = autoLink
-                                        WatchdogRuntimeHub.recordSentKeyLink(account.packageName, autoLink)
+                    try {
+                        val prevStatus = WatchdogRuntimeHub.runtimeStates.value[account.packageName]?.status
+                        val status = evaluateAccountStatus(account, settings, rooted, runningSnapshot)
+                        if (prevStatus == null) {
+                            initialStatePopulated = true
+                        }
+                        when (status) {
+                            CloneStatus.IN_GAME -> onlineCount++
+                            CloneStatus.KEY_REQUIRED -> {
+                                keyCount++
+                                keyRequiredPkgs.add(account.packageName)
+                            }
+                            CloneStatus.NEED_VERIFY -> {
+                                if (WatchdogRuntimeHub.isWatchdogRunning.value && !WatchdogRuntimeHub.isLaunchingAll.value) {
+                                    handleNeedVerifyAndSwap(
+                                        account = account,
+                                        settings = settings,
+                                        freeformBounds = gridBounds.getOrNull(idx),
+                                        rooted = rooted
+                                    )
+                                }
+                            }
+                            CloneStatus.DISCONNECTED -> {
+                                if (WatchdogRuntimeHub.isWatchdogRunning.value &&
+                                    (account.placeId.isNotBlank() || account.vipLink.isNotBlank()) &&
+                                    !WatchdogRuntimeHub.isLaunchingAll.value
+                                ) {
+                                    val nowMs = System.currentTimeMillis()
+                                    val lastAttempt = lastLaunchAttemptMs[account.packageName] ?: 0L
+                                    if (!activeRejoinPackages.contains(account.packageName) &&
+                                        nowMs - lastAttempt >= autoRejoinCooldownMs
+                                    ) {
+                                        val reason = when {
+                                            forcedDisconnectPackages.contains(account.packageName) -> "ได้รับสัญญาณ /disconnect"
+                                            runningSnapshot?.contains(account.packageName) == false -> "ไม่พบโปรเซส"
+                                            else -> "ไม่มี Heartbeat เกิน ${settings.disconnectTimeoutSec} วิ"
+                                        }
                                         WatchdogRuntimeHub.addLog(
                                             account.packageName,
-                                            "ดักจับลิงก์รับคีย์อัตโนมัติพร้อมคัดลอกแล้ว"
+                                            "หลุดจากเกม ($reason) -> กำลัง Rejoin จอที่ ${idx + 1}/${accounts.size}"
                                         )
+                                        val launched = launchCloneSafe(
+                                            account = account,
+                                            isAutoRejoin = true,
+                                            settings = settings,
+                                            freeformBounds = gridBounds.getOrNull(idx),
+                                            rooted = rooted
+                                        )
+                                        if (launched) {
+                                            delay(settings.launchDelaySec * 1000L)
+                                        }
                                     }
                                 }
                             }
+                            CloneStatus.WAITING -> Unit
                         }
-                        CloneStatus.NEED_VERIFY -> {
-                            if (WatchdogRuntimeHub.isWatchdogRunning.value && !WatchdogRuntimeHub.isLaunchingAll.value) {
-                                handleNeedVerifyAndSwap(
-                                    account = account,
-                                    settings = settings,
-                                    freeformBounds = gridBounds.getOrNull(idx),
-                                    rooted = rooted
-                                )
-                            }
-                        }
-                        CloneStatus.DISCONNECTED -> {
-                            if (WatchdogRuntimeHub.isWatchdogRunning.value &&
-                                (account.placeId.isNotBlank() || account.vipLink.isNotBlank()) &&
-                                !WatchdogRuntimeHub.isLaunchingAll.value
-                            ) {
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        WatchdogRuntimeHub.addLog(
+                            account.packageName,
+                            "ตรวจจอนี้ขัดข้องชั่วคราว (ข้ามไปจอถัดไป): ${e.message}",
+                            isError = true
+                        )
+                    }
+                }
+
+                val nowLoopMs = System.currentTimeMillis()
+                val runtimeNow = WatchdogRuntimeHub.runtimeStates.value
+                val inGamePkgs = accounts.filter {
+                    runtimeNow[it.packageName]?.status == CloneStatus.IN_GAME
+                }.map { it.packageName }
+                val stalledWaitingPkgs = accounts.filter { acc ->
+                    val rt = runtimeNow[acc.packageName]
+                    rt?.status == CloneStatus.WAITING &&
+                        rt.processRunning &&
+                        rt.lastLaunchMs > 0L &&
+                        nowLoopMs - rt.lastLaunchMs >= 25_000L
+                }.map { it.packageName }.toSet()
+
+                if (rooted && inGamePkgs.isNotEmpty() && (keyRequiredPkgs.isNotEmpty() || stalledWaitingPkgs.isNotEmpty())) {
+                    syncKeyFromHealthyClone(
+                        allEnabled = accounts,
+                        inGamePkgs = inGamePkgs,
+                        targetPkgs = keyRequiredPkgs + stalledWaitingPkgs
+                    )
+                }
+
+                if (rooted && keyRequiredPkgs.isNotEmpty()) {
+                    if (settings.isSyncConfigured) {
+                        maybePushSharedKeyRequest(accounts, keyRequiredPkgs, settings)
+                    } else {
+                        val missingLink = keyRequiredPkgs.any { WatchdogRuntimeHub.getSentKeyLink(it).isBlank() }
+                        if (missingLink) {
+                            val autoLink = tryAutoCaptureKeyLink()
+                            if (autoLink.isNotBlank() && autoLink != lastAutoCapturedUrl) {
+                                lastAutoCapturedUrl = autoLink
+                                keyRequiredPkgs.forEach { WatchdogRuntimeHub.recordSentKeyLink(it, autoLink) }
                                 WatchdogRuntimeHub.addLog(
-                                    account.packageName,
-                                    "หลุดจากเกม -> กำลัง Rejoin จอที่ ${idx + 1}/${accounts.size}"
+                                    "KEY",
+                                    "ดักจับลิงก์รับคีย์อัตโนมัติพร้อมคัดลอกแล้ว (ใช้ได้ทั้ง ${keyRequiredPkgs.size} จอ)"
                                 )
-                                launchCloneSafe(
-                                    account = account,
-                                    isAutoRejoin = true,
-                                    settings = settings,
-                                    freeformBounds = gridBounds.getOrNull(idx),
-                                    rooted = rooted
-                                )
-                                delay(settings.launchDelaySec * 1000L)
                             }
                         }
-                        CloneStatus.WAITING -> Unit
                     }
                 }
 
@@ -684,6 +800,16 @@ class WatchdogForegroundService : Service() {
                     settings.checkIntervalSec
                 }
                 delay(effectiveIntervalSec * 1000L)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    WatchdogRuntimeHub.addLog(
+                        "WATCHDOG",
+                        "ลูป Watchdog พบข้อผิดพลาดชั่วคราว (จะลองใหม่ใน 5 วิ): ${e.message}",
+                        isError = true
+                    )
+                    delay(5_000L)
+                }
             }
         }
     }
@@ -699,9 +825,15 @@ class WatchdogForegroundService : Service() {
         refreshRateApplied = false
         landscapeLockedByWatchdog = false
         cacheClearedForOpt = false
-        bgAppsKilledForOpt = false
-        lastDropCachesMs = 0L
-        lastTrimMemMs = 0L
+        forcedDisconnectPackages.clear()
+        activeRejoinPackages.clear()
+        keyReplyRetryCounts.clear()
+        lastKeyCloneSyncMs.clear()
+        lastLaunchAttemptMs.clear()
+        lastSyncedFarmingIds.clear()
+        lastListenerPushedUrl = ""
+        lastListenerPushedMs = 0L
+        lastAutoCapturedUrl = ""
         activeLaunchPackages = null
         if (needRestoreDisplay || needRestoreAnim || needRestoreRefresh || needRestoreRotation) {
             CoroutineScope(Dispatchers.IO).launch {
@@ -721,17 +853,20 @@ class WatchdogForegroundService : Service() {
         launchAllJob = null
         workerSyncJob?.cancel()
         workerSyncJob = null
+        keepAliveTweaksApplied = false
         WatchdogRuntimeHub.setLaunchingAll(false)
         overlayWindow.hide()
         WatchdogRuntimeHub.setOverlayShowing(false)
         httpServer.stop()
         WatchdogRuntimeHub.setServerRunning(false)
+        releaseWakeLock()
     }
 
     private suspend fun evaluateAccountStatus(
         account: CloneAccount,
         settings: WatchdogSettings,
-        rooted: Boolean
+        rooted: Boolean,
+        runningPackages: Set<String>? = null
     ): CloneStatus {
         val now = System.currentTimeMillis()
         val timeoutMs = settings.disconnectTimeoutSec * 1000L
@@ -744,8 +879,12 @@ class WatchdogForegroundService : Service() {
 
         val procRunning = when (settings.checkMethod) {
             CheckMethod.HEARTBEAT -> hbFresh
-            CheckMethod.PROCESS -> if (rooted) RootHelper.isProcessRunning(account.packageName) else false
-            CheckMethod.HYBRID -> if (rooted) RootHelper.isProcessRunning(account.packageName) else hbFresh
+            CheckMethod.PROCESS -> if (rooted) {
+                runningPackages?.contains(account.packageName) ?: RootHelper.isProcessRunning(account.packageName)
+            } else false
+            CheckMethod.HYBRID -> if (rooted) {
+                runningPackages?.contains(account.packageName) ?: RootHelper.isProcessRunning(account.packageName)
+            } else hbFresh
         }
 
         val launchedPastTimeout = lastLaunch > 0L && (now - lastLaunch) > timeoutMs
@@ -772,15 +911,18 @@ class WatchdogForegroundService : Service() {
 
         val needImmediateMissingCookieCheck =
             !hbFresh && rooted && account.activeVaultEntryId.isBlank()
+        val stalledFallback = if (inGracePeriod) CloneStatus.WAITING else CloneStatus.DISCONNECTED
+        val isForcedDisconnect = forcedDisconnectPackages.contains(pkg)
 
         val resolvedStatus = when {
             hbFresh -> CloneStatus.IN_GAME
+            isForcedDisconnect -> CloneStatus.DISCONNECTED
             hasCapturedKeyLink && procRunning -> CloneStatus.KEY_REQUIRED
             else -> when (settings.checkMethod) {
                 CheckMethod.HEARTBEAT -> when {
                     inGracePeriod && !needImmediateMissingCookieCheck -> CloneStatus.WAITING
                     rooted && RootHelper.isProcessRunning(pkg) ->
-                        classifyStalledClone(account, launchedPastTimeout, fallbackWhenHealthy = CloneStatus.WAITING)
+                        classifyStalledClone(account, launchedPastTimeout, fallbackWhenHealthy = stalledFallback)
                     inGracePeriod -> CloneStatus.WAITING
                     else -> CloneStatus.DISCONNECTED
                 }
@@ -800,9 +942,9 @@ class WatchdogForegroundService : Service() {
                 CheckMethod.HYBRID -> when {
                     procRunning && (!inGracePeriod || needImmediateMissingCookieCheck) -> {
                         if (rooted) {
-                            classifyStalledClone(account, launchedPastTimeout, fallbackWhenHealthy = CloneStatus.WAITING)
+                            classifyStalledClone(account, launchedPastTimeout, fallbackWhenHealthy = stalledFallback)
                         } else {
-                            CloneStatus.WAITING
+                            stalledFallback
                         }
                     }
                     procRunning || recentlyLaunched -> CloneStatus.WAITING
@@ -1002,31 +1144,50 @@ class WatchdogForegroundService : Service() {
             isAutoRejoin = true,
             settings = settings,
             freeformBounds = freeformBounds,
-            rooted = true
+            rooted = true,
+            bypassCooldown = true
         )
     }
 
     private fun startWorkerSyncLoop() {
         if (workerSyncJob?.isActive == true) return
         workerSyncJob = serviceScope.launch {
-            val initialSettings = repository.settingsFlow.first()
-            if (initialSettings.deviceMode == DeviceMode.WORKER && initialSettings.isSyncConfigured) {
-                lastPushedWorkerSig = ""
-                lastWorkerPushMs = 0L
-                if (initialSettings.followMaster && !workerConfigPulledOnStart) {
-                    workerConfigPulledOnStart = true
-                    pullAndApplyRemoteConfigOnce(initialSettings)
+            try {
+                val initialSettings = repository.settingsFlow.first()
+                if (initialSettings.deviceMode == DeviceMode.WORKER && initialSettings.isSyncConfigured) {
+                    lastPushedWorkerSig = ""
+                    lastWorkerPushMs = 0L
+                    if (initialSettings.followMaster && !workerConfigPulledOnStart) {
+                        workerConfigPulledOnStart = true
+                        pullAndApplyRemoteConfigOnce(initialSettings)
+                    }
+                    // Report presence immediately on first connect so Master shows online right away
+                    val latestSettings = repository.settingsFlow.first()
+                    pushWorkerSnapshotIfNeeded(latestSettings, force = true)
                 }
-                // Report presence immediately on first connect so Master shows online right away
-                val latestSettings = repository.settingsFlow.first()
-                pushWorkerSnapshotIfNeeded(latestSettings, force = true)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                WatchdogRuntimeHub.addLog("SYNC", "เริ่มซิงก์เครื่องหลักขัดข้อง (จะลองใหม่): ${e.message}", isError = true)
             }
             while (isActive) {
-                val settings = repository.settingsFlow.first()
-                if (settings.deviceMode == DeviceMode.WORKER && settings.isSyncConfigured) {
-                    runWorkerSyncTick(settings)
+                try {
+                    val settings = repository.settingsFlow.first()
+                    if (settings.deviceMode == DeviceMode.WORKER && settings.isSyncConfigured) {
+                        runWorkerSyncTick(settings)
+                        val nowMs = System.currentTimeMillis()
+                        if (nowMs - lastStaleCleanupMs >= staleCleanupIntervalMs) {
+                            lastStaleCleanupMs = nowMs
+                            FirebaseVaultClient.cleanupStaleNodes(settings.firebaseDbUrl, settings.syncPasscode)
+                        }
+                    }
+                    delay(10_000L)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    WatchdogRuntimeHub.addLog("SYNC", "ลูปซิงก์พบข้อผิดพลาดชั่วคราว (จะลองใหม่ใน 10 วิ): ${e.message}", isError = true)
+                    delay(10_000L)
                 }
-                delay(10_000L)
             }
         }
     }
@@ -1065,16 +1226,13 @@ class WatchdogForegroundService : Service() {
                             optFpsCapValue = remoteCfg.optFpsCapValue.coerceIn(1, 240),
                             optPotatoMode = remoteCfg.optPotatoMode,
                             optPeriodicGc = remoteCfg.optPeriodicGc,
-                            optCompactWindows = remoteCfg.optCompactWindows,
                             optClearCache = remoteCfg.optClearCache,
                             optDisableAnimations = remoteCfg.optDisableAnimations,
                             optScaleDisplay = remoteCfg.optScaleDisplay,
-                            optScaleDisplayPercent = remoteCfg.optScaleDisplayPercent.coerceIn(30, 100),
+                            optDisplayDpi = remoteCfg.optDisplayDpi.coerceIn(240, 1000),
                             optLightWatchdog = remoteCfg.optLightWatchdog,
                             optStripTexturesAndClothing = remoteCfg.optStripTexturesAndClothing,
                             optStripWorldLighting = remoteCfg.optStripWorldLighting,
-                            optKillBackgroundApps = remoteCfg.optKillBackgroundApps,
-                            optTrimCloneMemory = remoteCfg.optTrimCloneMemory,
                             optDisableOverlayPulse = remoteCfg.optDisableOverlayPulse,
                             optSlowOverlayStats = remoteCfg.optSlowOverlayStats,
                             optSlowHeartbeat = remoteCfg.optSlowHeartbeat,
@@ -1308,7 +1466,8 @@ class WatchdogForegroundService : Service() {
         }.getOrDefault("")
         val url = DeltaKeyHelper.extractHttpUrl(raw) ?: return
         if (!DeltaKeyHelper.isLikelyKeySystemUrl(url)) return
-        if (url == lastListenerPushedUrl) return
+        val nowMs = System.currentTimeMillis()
+        if (url == lastListenerPushedUrl && (nowMs - lastListenerPushedMs) < listenerDedupCooldownMs) return
 
         serviceScope.launch {
             val settings = repository.settingsFlow.first()
@@ -1316,36 +1475,49 @@ class WatchdogForegroundService : Service() {
             if (accounts.isEmpty()) return@launch
             val runtimeMap = WatchdogRuntimeHub.runtimeStates.value
 
-            val targetAcc = accounts.firstOrNull { acc ->
-                runtimeMap[acc.packageName]?.status == CloneStatus.KEY_REQUIRED &&
-                    WatchdogRuntimeHub.getSentKeyLink(acc.packageName) != url
-            } ?: accounts.firstOrNull { acc ->
-                runtimeMap[acc.packageName]?.status == CloneStatus.KEY_REQUIRED
-            } ?: accounts
-                .filter { runtimeMap[it.packageName]?.status == CloneStatus.WAITING }
-                .maxByOrNull { runtimeMap[it.packageName]?.lastLaunchMs ?: 0L }
-                ?: accounts.firstOrNull {
-                    runtimeMap[it.packageName]?.status != CloneStatus.IN_GAME
-                }
-                ?: return@launch
+            // All clones share the exact same key & link: record for every clone awaiting a key
+            // and push ONE clean shared request to Master immediately (no blocking on multi-clone).
+            val keyRequiredPkgs = accounts.filter {
+                runtimeMap[it.packageName]?.status == CloneStatus.KEY_REQUIRED
+            }.map { it.packageName }.toMutableSet()
 
-            lastListenerPushedUrl = url
-            lastAutoCapturedUrl = url
-            WatchdogRuntimeHub.recordSentKeyLink(targetAcc.packageName, url)
-            val currentTargetRuntime = runtimeMap[targetAcc.packageName]
-            if (currentTargetRuntime?.status != CloneStatus.IN_GAME) {
-                WatchdogRuntimeHub.updateRuntimeState(
-                    targetAcc.packageName,
-                    CloneStatus.KEY_REQUIRED,
-                    currentTargetRuntime?.processRunning ?: true
-                )
+            if (keyRequiredPkgs.isEmpty()) {
+                val fgPkg = if (RootHelper.isRooted()) {
+                    RootHelper.getForegroundPackage(accounts.map { it.packageName }.toSet())
+                } else {
+                    null
+                }
+                if (fgPkg != null && runtimeMap[fgPkg]?.status != CloneStatus.IN_GAME) {
+                    keyRequiredPkgs.add(fgPkg)
+                    WatchdogRuntimeHub.updateRuntimeState(
+                        fgPkg,
+                        CloneStatus.KEY_REQUIRED,
+                        runtimeMap[fgPkg]?.processRunning ?: true
+                    )
+                }
             }
+
+            lastAutoCapturedUrl = url
+            val recordTargets = if (keyRequiredPkgs.isNotEmpty()) keyRequiredPkgs else accounts.map { it.packageName }.toSet()
+            recordTargets.forEach { WatchdogRuntimeHub.recordSentKeyLink(it, url) }
+
             if (settings.isSyncConfigured) {
-                maybePushKeyRequest(targetAcc, settings, forcedLink = url)
+                val pushed = maybePushSharedKeyRequest(
+                    allEnabled = accounts,
+                    keyRequiredPkgs = keyRequiredPkgs,
+                    settings = settings,
+                    forcedLink = url
+                )
+                if (pushed) {
+                    lastListenerPushedUrl = url
+                    lastListenerPushedMs = System.currentTimeMillis()
+                }
             } else {
+                lastListenerPushedUrl = url
+                lastListenerPushedMs = System.currentTimeMillis()
                 WatchdogRuntimeHub.addLog(
-                    targetAcc.packageName,
-                    "ดักจับลิงก์รับคีย์อัตโนมัติพร้อมคัดลอกแล้ว"
+                    "KEY",
+                    "ดักจับลิงก์รับคีย์อัตโนมัติพร้อมคัดลอกแล้ว (ใช้ร่วมกันทุกจอ)"
                 )
             }
         }
@@ -1378,14 +1550,16 @@ class WatchdogForegroundService : Service() {
         return DeltaKeyHelper.sniffRecentKeyLinkFromLogcat().orEmpty()
     }
 
-    private suspend fun maybePushKeyRequest(
-        account: CloneAccount,
+    private suspend fun maybePushSharedKeyRequest(
+        allEnabled: List<CloneAccount>,
+        keyRequiredPkgs: Set<String>,
         settings: WatchdogSettings,
         forcedLink: String = ""
-    ) {
-        val pkg = account.packageName
+    ): Boolean {
         val now = System.currentTimeMillis()
-        val prevSavedLink = WatchdogRuntimeHub.getSentKeyLink(pkg)
+        val prevSavedLink = lastAutoCapturedUrl.ifBlank {
+            keyRequiredPkgs.firstNotNullOfOrNull { WatchdogRuntimeHub.getSentKeyLink(it).takeIf(String::isNotBlank) }.orEmpty()
+        }
         var savedLink = prevSavedLink
         var capturedFreshLink = false
 
@@ -1393,58 +1567,82 @@ class WatchdogForegroundService : Service() {
         if (candidateLink.isNotBlank() && (forcedLink.isNotBlank() || candidateLink != prevSavedLink)) {
             lastAutoCapturedUrl = candidateLink
             savedLink = candidateLink
-            WatchdogRuntimeHub.recordSentKeyLink(pkg, candidateLink)
+            val recordTargets = if (keyRequiredPkgs.isNotEmpty()) keyRequiredPkgs else allEnabled.map { it.packageName }.toSet()
+            recordTargets.forEach { WatchdogRuntimeHub.recordSentKeyLink(it, candidateLink) }
             capturedFreshLink = true
         }
 
-        // Only send key requests to Master once we actually have a captured link
-        if (savedLink.isBlank()) return
+        // Only send key request to Master once we actually have a captured link
+        if (savedLink.isBlank()) return false
 
-        val lastPush = lastKeyRequestPushMs[pkg] ?: 0L
-        if (!capturedFreshLink && (now - lastPush) < keyRequestThrottleMs) return
+        val sharedKey = KeyRequest.PACKAGE_ALL
+        val lastPush = lastKeyRequestPushMs[sharedKey] ?: 0L
+        if (!capturedFreshLink && (now - lastPush) < keyRequestThrottleMs) return false
 
         val deviceId = repository.ensureDeviceId()
         val deviceName = settings.deviceName.ifBlank { "Cloud-01" }
-        val keyInfo = DeltaKeyHelper.inspectDeltaKey(pkg)
-        val reqId = FirebaseVaultClient.buildKeyRequestId(deviceId, pkg)
-        val rt = WatchdogRuntimeHub.runtimeStates.value[pkg]
-        val displayLabel = rt?.onlineUsername?.ifBlank { null }
-            ?: account.robloxUsername.ifBlank { account.displayLabel }
+        val reqId = FirebaseVaultClient.buildKeyRequestId(deviceId, sharedKey)
+        val displayLabel = if (keyRequiredPkgs.isNotEmpty()) {
+            "ทุกจอ (${keyRequiredPkgs.size}/${allEnabled.size} จอรอคีย์)"
+        } else {
+            "ทุกจอ (${allEnabled.size} จอ)"
+        }
 
         val req = KeyRequest(
             id = reqId,
             deviceId = deviceId,
             deviceName = deviceName,
-            packageName = pkg,
+            packageName = sharedKey,
             displayLabel = displayLabel,
             keyLink = savedLink,
-            keyFilePath = keyInfo?.path.orEmpty(),
+            keyFilePath = "",
             keyStatus = KeyRequest.STATUS_LINK_READY,
             updatedAtMs = now
         )
-        FirebaseVaultClient.pushKeyRequest(settings.firebaseDbUrl, settings.syncPasscode, req)
-            .onSuccess {
-                lastKeyRequestPushMs[pkg] = now
-                val pathNote = keyInfo?.path?.substringAfter("/files/")?.takeIf { it.isNotBlank() }
-                    ?: if (keyInfo != null) "license / delta_key" else "ยังไม่พบไฟล์คีย์"
-                WatchdogRuntimeHub.addLog(
-                    pkg,
-                    "ดักจับลิงก์รับคีย์อัตโนมัติและส่งไปยัง Master แล้ว ($pathNote)"
-                )
-            }
+        val res = FirebaseVaultClient.pushKeyRequest(settings.firebaseDbUrl, settings.syncPasscode, req)
+        res.onSuccess {
+            lastKeyRequestPushMs[sharedKey] = now
+            lastListenerPushedUrl = savedLink
+            lastListenerPushedMs = now
+            WatchdogRuntimeHub.addLog(
+                "KEY",
+                "ดักจับลิงก์รับคีย์อัตโนมัติและส่งไปยัง Master แล้ว ($displayLabel)"
+            )
+        }.onFailure { err ->
+            WatchdogRuntimeHub.addLog(
+                "KEY",
+                "ส่งลิงก์รับคีย์ไปยัง Master ไม่สำเร็จ (จะลองใหม่): ${err.message}",
+                isError = true
+            )
+        }
+        return res.isSuccess
     }
 
     private suspend fun clearPendingKeyRequestIfNeeded(pkg: String, settings: WatchdogSettings) {
         val prevLink = WatchdogRuntimeHub.getSentKeyLink(pkg)
-        val hadPending = lastKeyRequestPushMs.remove(pkg) != null || prevLink.isNotBlank()
-        if (prevLink.isNotBlank() && prevLink == lastAutoCapturedUrl) {
-            lastAutoCapturedUrl = ""
-        }
         WatchdogRuntimeHub.clearSentKeyLink(pkg)
-        if (!hadPending || !settings.isSyncConfigured) return
-        val deviceId = repository.ensureDeviceId()
-        val reqId = FirebaseVaultClient.buildKeyRequestId(deviceId, pkg)
-        FirebaseVaultClient.deleteKeyRequest(settings.firebaseDbUrl, settings.syncPasscode, reqId)
+        lastKeyRequestPushMs.remove(pkg)
+
+        val stillWaiting = WatchdogRuntimeHub.runtimeStates.value.any { (otherPkg, state) ->
+            otherPkg != pkg && state.status == CloneStatus.KEY_REQUIRED
+        }
+        if (!stillWaiting) {
+            if (prevLink.isNotBlank() && prevLink == lastAutoCapturedUrl) {
+                lastAutoCapturedUrl = ""
+            }
+            if (prevLink.isNotBlank() && prevLink == lastListenerPushedUrl) {
+                lastListenerPushedUrl = ""
+                lastListenerPushedMs = 0L
+            }
+            val hadShared = lastKeyRequestPushMs.remove(KeyRequest.PACKAGE_ALL) != null || prevLink.isNotBlank()
+            if (hadShared && settings.isSyncConfigured) {
+                val deviceId = repository.ensureDeviceId()
+                val sharedReqId = FirebaseVaultClient.buildKeyRequestId(deviceId, KeyRequest.PACKAGE_ALL)
+                FirebaseVaultClient.deleteKeyRequest(settings.firebaseDbUrl, settings.syncPasscode, sharedReqId)
+                val legacyReqId = FirebaseVaultClient.buildKeyRequestId(deviceId, pkg)
+                FirebaseVaultClient.deleteKeyRequest(settings.firebaseDbUrl, settings.syncPasscode, legacyReqId)
+            }
+        }
     }
 
     private suspend fun consumePendingKeyReplies(settings: WatchdogSettings, deviceId: String) {
@@ -1455,45 +1653,154 @@ class WatchdogForegroundService : Service() {
         ).getOrDefault(emptyList())
         if (replies.isEmpty()) return
 
-        for (reply in replies) {
-            val writeRes = DeltaKeyHelper.writeDeltaKey(
-                packageName = reply.packageName,
-                keyValue = reply.keyValue,
-                preferredPath = reply.targetPath
-            )
-            // Always clean up transient reply node so it never loops repeatedly
-            FirebaseVaultClient.deleteKeyReply(
-                settings.firebaseDbUrl,
-                settings.syncPasscode,
-                deviceId,
-                reply.packageName
-            )
-            val reqId = FirebaseVaultClient.buildKeyRequestId(deviceId, reply.packageName)
-            FirebaseVaultClient.deleteKeyRequest(settings.firebaseDbUrl, settings.syncPasscode, reqId)
-            val prevLink = WatchdogRuntimeHub.getSentKeyLink(reply.packageName)
-            if (prevLink.isNotBlank() && prevLink == lastAutoCapturedUrl) {
-                lastAutoCapturedUrl = ""
-            }
-            lastKeyRequestPushMs.remove(reply.packageName)
-            WatchdogRuntimeHub.clearSentKeyLink(reply.packageName)
-            lastCookieLogKey.remove(reply.packageName)
-            CookieValidator.invalidate(reply.packageName)
+        val enabledAccounts = repository.accountsFlow.first().filter { it.enabled }
+        val runtimeMap = WatchdogRuntimeHub.runtimeStates.value
 
-            writeRes.onSuccess { writtenPath ->
-                val shortPath = writtenPath.substringAfter("/files/", missingDelimiterValue = writtenPath)
-                WatchdogRuntimeHub.addLog(
-                    reply.packageName,
-                    "รับคีย์จาก Master และเขียนลง $shortPath สำเร็จ -> เปิดจอใหม่"
+        for (reply in replies) {
+            // Every clone on this device shares the same Delta key: broadcast the reply to ALL enabled clones
+            val targetPkgs = enabledAccounts.map { it.packageName }.ifEmpty {
+                listOf(reply.packageName).filter { it.isNotBlank() && it != KeyRequest.PACKAGE_ALL }
+            }
+            if (targetPkgs.isEmpty()) {
+                FirebaseVaultClient.deleteKeyReply(settings.firebaseDbUrl, settings.syncPasscode, deviceId, reply.packageName)
+                continue
+            }
+
+            var writtenCount = 0
+            val failedPkgs = mutableListOf<String>()
+            var lastErrMsg = ""
+            val pkgsToRestart = mutableListOf<String>()
+
+            for (pkg in targetPkgs) {
+                val writeRes = DeltaKeyHelper.writeDeltaKey(
+                    packageName = pkg,
+                    keyValue = reply.keyValue,
+                    preferredPath = if (pkg == reply.packageName) reply.targetPath else "",
+                    allowGlobalPath = false
                 )
-                triggerRejoinOne(reply.packageName, isAutoRejoin = false)
-            }.onFailure { err ->
+                if (writeRes.isSuccess) {
+                    writtenCount++
+                    WatchdogRuntimeHub.clearSentKeyLink(pkg)
+                    lastCookieLogKey.remove(pkg)
+                    CookieValidator.invalidate(pkg)
+                    if (runtimeMap[pkg]?.status != CloneStatus.IN_GAME) {
+                        pkgsToRestart.add(pkg)
+                    }
+                } else {
+                    failedPkgs.add(pkg)
+                    lastErrMsg = writeRes.exceptionOrNull()?.message.orEmpty()
+                }
+            }
+
+            val allSucceeded = failedPkgs.isEmpty()
+            val retryKey = reply.packageName.ifBlank { KeyRequest.PACKAGE_ALL }
+            val attempt = if (allSucceeded) 0 else (keyReplyRetryCounts[retryKey] ?: 0) + 1
+
+            if (allSucceeded || attempt >= maxKeyReplyWriteRetries) {
+                keyReplyRetryCounts.remove(retryKey)
+                FirebaseVaultClient.deleteKeyReply(settings.firebaseDbUrl, settings.syncPasscode, deviceId, reply.packageName)
+                val reqId = FirebaseVaultClient.buildKeyRequestId(deviceId, reply.packageName)
+                FirebaseVaultClient.deleteKeyRequest(settings.firebaseDbUrl, settings.syncPasscode, reqId)
+                val sharedReqId = FirebaseVaultClient.buildKeyRequestId(deviceId, KeyRequest.PACKAGE_ALL)
+                if (sharedReqId != reqId) {
+                    FirebaseVaultClient.deleteKeyRequest(settings.firebaseDbUrl, settings.syncPasscode, sharedReqId)
+                }
+                lastKeyRequestPushMs.remove(KeyRequest.PACKAGE_ALL)
+                lastKeyRequestPushMs.remove(reply.packageName)
+                lastAutoCapturedUrl = ""
+                lastListenerPushedUrl = ""
+                lastListenerPushedMs = 0L
+
+                if (allSucceeded) {
+                    WatchdogRuntimeHub.addLog(
+                        "KEY",
+                        "รับคีย์จาก Master -> เขียนลงครบ $writtenCount/${targetPkgs.size} จอสำเร็จ (รีสตาร์ท ${pkgsToRestart.size} จอที่รอคีย์)"
+                    )
+                } else {
+                    WatchdogRuntimeHub.addLog(
+                        "KEY",
+                        "เขียนคีย์สำเร็จ $writtenCount/${targetPkgs.size} จอ ไม่สำเร็จ: ${failedPkgs.joinToString()} ($lastErrMsg)",
+                        isError = true
+                    )
+                }
+            } else {
+                keyReplyRetryCounts[retryKey] = attempt
                 WatchdogRuntimeHub.addLog(
-                    reply.packageName,
-                    "ใส่คีย์จาก Master ไม่สำเร็จ: ${err.message}",
+                    "KEY",
+                    "เขียนคีย์ได้ $writtenCount/${targetPkgs.size} จอ (ครั้งที่ $attempt/$maxKeyReplyWriteRetries) จะลองใหม่อัตโนมัติ: $lastErrMsg",
                     isError = true
                 )
             }
+
+            pkgsToRestart.forEach { pkg ->
+                triggerRejoinOne(pkg, isAutoRejoin = false)
+            }
         }
+    }
+
+    /**
+     * Tier 1: Since every clone on the device shares the same Delta key, copy the valid key file
+     * from any healthy IN_GAME clone into waiting/KEY_REQUIRED clones whose key is missing or older.
+     * Avoids touching clones that already have the exact same key (just loading slowly).
+     */
+    private suspend fun syncKeyFromHealthyClone(
+        allEnabled: List<CloneAccount>,
+        inGamePkgs: List<String>,
+        targetPkgs: Set<String>
+    ): Boolean {
+        val now = System.currentTimeMillis()
+        val eligibleTargets = targetPkgs.filter { pkg ->
+            pkg !in inGamePkgs && now - (lastKeyCloneSyncMs[pkg] ?: 0L) >= keyCloneSyncCooldownMs
+        }
+        if (eligibleTargets.isEmpty()) return false
+
+        var sourcePkg: String? = null
+        var sourceKey: String? = null
+        for (pkg in inGamePkgs) {
+            val k = DeltaKeyHelper.readDeltaKey(pkg)
+            if (!k.isNullOrBlank()) {
+                sourcePkg = pkg
+                sourceKey = k
+                break
+            }
+        }
+        if (sourcePkg == null || sourceKey.isNullOrBlank()) return false
+
+        val labelByPkg = allEnabled.associateBy { it.packageName }
+        val sourceLabel = labelByPkg[sourcePkg]?.displayLabel?.ifBlank { sourcePkg } ?: sourcePkg
+        var copiedCount = 0
+        val copiedPkgs = mutableListOf<String>()
+
+        for (targetPkg in eligibleTargets) {
+            val currentTargetKey = DeltaKeyHelper.readDeltaKey(targetPkg)
+            if (currentTargetKey == sourceKey) {
+                lastKeyCloneSyncMs[targetPkg] = now
+                continue
+            }
+            val writeRes = DeltaKeyHelper.writeDeltaKey(
+                packageName = targetPkg,
+                keyValue = sourceKey,
+                allowGlobalPath = false
+            )
+            lastKeyCloneSyncMs[targetPkg] = now
+            if (writeRes.isSuccess) {
+                copiedCount++
+                copiedPkgs.add(targetPkg)
+                WatchdogRuntimeHub.clearSentKeyLink(targetPkg)
+                lastCookieLogKey.remove(targetPkg)
+                CookieValidator.invalidate(targetPkg)
+            }
+        }
+
+        if (copiedCount > 0) {
+            WatchdogRuntimeHub.addLog(
+                "KEY",
+                "คัดลอกคีย์จากจอที่เข้าเกมได้แล้ว ($sourceLabel) -> ใส่ให้ $copiedCount จออัตโนมัติ (ไม่ต้องขอคีย์ใหม่)"
+            )
+            copiedPkgs.forEach { triggerRejoinOne(it, isAutoRejoin = false) }
+            return true
+        }
+        return false
     }
 
     private suspend fun executeDeployCommand(
@@ -1600,8 +1907,7 @@ class WatchdogForegroundService : Service() {
         val bounds = RootHelper.computeGridBounds(
             applicationContext,
             enabled.size,
-            forceLandscape = true,
-            compact = settings.optCompactWindows
+            forceLandscape = true
         ).getOrNull(idx)
         WatchdogRuntimeHub.addLog("REMOTE", "Deploy ${entry.displayName()} -> ${targetAcc.displayLabel}")
         launchCloneSafe(
@@ -1678,8 +1984,7 @@ class WatchdogForegroundService : Service() {
         val bounds = RootHelper.computeGridBounds(
             applicationContext,
             enabled.size,
-            forceLandscape = true,
-            compact = settings.optCompactWindows
+            forceLandscape = true
         ).getOrNull(idx)
         WatchdogRuntimeHub.addLog("DELIVERY", "รับคุกกี้ ${entry.displayName()} -> ${targetAcc.displayLabel} (ลบคิวชั่วคราวแล้ว)")
         launchCloneSafe(
@@ -1864,8 +2169,7 @@ class WatchdogForegroundService : Service() {
                     RootHelper.computeGridBounds(
                         applicationContext,
                         enabled.size,
-                        forceLandscape = true,
-                        compact = settings.optCompactWindows
+                        forceLandscape = true
                     )
                 } else emptyList()
 
@@ -1911,8 +2215,7 @@ class WatchdogForegroundService : Service() {
                 RootHelper.computeGridBounds(
                     applicationContext,
                     accounts.size,
-                    forceLandscape = true,
-                    compact = settings.optCompactWindows
+                    forceLandscape = true
                 ).getOrNull(index)
             } else null
 
@@ -1932,8 +2235,7 @@ class WatchdogForegroundService : Service() {
         val enabled = repository.accountsFlow.first().filter { it.enabled }
         val result = RootHelper.tileCloneWindows(
             applicationContext,
-            enabled.map { it.packageName },
-            compact = settings.optCompactWindows
+            enabled.map { it.packageName }
         )
         WatchdogRuntimeHub.addLog("TILE", result.message, isError = !result.success)
     }
@@ -1943,65 +2245,83 @@ class WatchdogForegroundService : Service() {
         isAutoRejoin: Boolean,
         settings: WatchdogSettings,
         freeformBounds: Rect?,
-        rooted: Boolean
+        rooted: Boolean,
+        bypassCooldown: Boolean = false
     ): Boolean {
-        val shouldTile = rooted && settings.autoTileWindows && freeformBounds != null
-        val appliedFloatingXml = if (shouldTile && freeformBounds != null) {
-            RootHelper.applyAppClonerFloatingBounds(
-                context = applicationContext,
-                packageName = account.packageName,
-                bounds = freeformBounds,
-                stopFirst = true
-            ).onSuccess { xmlPath ->
-                WatchdogRuntimeHub.addLog(
-                    account.packageName,
-                    "จัดพิกัด [${freeformBounds.left},${freeformBounds.top},${freeformBounds.right},${freeformBounds.bottom}] -> ${xmlPath.substringAfterLast('/')}"
+        val pkg = account.packageName
+        val nowMs = System.currentTimeMillis()
+        if (isAutoRejoin && !bypassCooldown) {
+            val lastAttempt = lastLaunchAttemptMs[pkg] ?: 0L
+            if (nowMs - lastAttempt < autoRejoinCooldownMs) {
+                return false
+            }
+        }
+        if (!activeRejoinPackages.add(pkg)) {
+            return false
+        }
+        lastLaunchAttemptMs[pkg] = nowMs
+        try {
+            val shouldTile = rooted && settings.autoTileWindows && freeformBounds != null
+            val appliedFloatingXml = if (shouldTile && freeformBounds != null) {
+                RootHelper.applyAppClonerFloatingBounds(
+                    context = applicationContext,
+                    packageName = pkg,
+                    bounds = freeformBounds,
+                    stopFirst = true
+                ).onSuccess { xmlPath ->
+                    WatchdogRuntimeHub.addLog(
+                        pkg,
+                        "จัดพิกัด [${freeformBounds.left},${freeformBounds.top},${freeformBounds.right},${freeformBounds.bottom}] -> ${xmlPath.substringAfterLast('/')}"
+                    )
+                }.onFailure { err ->
+                    WatchdogRuntimeHub.addLog(
+                        pkg,
+                        "จัดพิกัด App Cloner ไม่สำเร็จ: ${err.message}",
+                        isError = true
+                    )
+                }.isSuccess
+            } else false
+
+            if (!appliedFloatingXml && rooted && (settings.autoTileWindows || isAutoRejoin)) {
+                RootHelper.forceStopPackage(pkg)
+                delay(250L)
+            }
+
+            if (rooted && (settings.autoLowGraphics || settings.autoMuteAudio)) {
+                RootHelper.applyRobloxLowGraphicsAndMute(
+                    packageName = pkg,
+                    lowGraphics = settings.autoLowGraphics,
+                    muteAudio = settings.autoMuteAudio
                 )
+            }
+
+            forcedDisconnectPackages.remove(pkg)
+            WatchdogRuntimeHub.markLaunched(pkg, isAutoRejoin = isAutoRejoin)
+            pushWorkerSnapshotIfNeeded(settings)
+            // Always launch cleanly without Android Freeform (--windowingMode 5) so App Cloner manages its floating frame
+            val result = RobloxLauncher.launchClone(
+                context = applicationContext,
+                account = account,
+                freeformBounds = null,
+                useRootFreeform = false
+            )
+            result.onSuccess { msg ->
+                WatchdogRuntimeHub.addLog(pkg, msg, isError = false)
+                if (rooted && settings.autoTileWindows) {
+                    delay(600L)
+                    RootHelper.clearStuckFreeformTasks(listOf(pkg))
+                }
             }.onFailure { err ->
                 WatchdogRuntimeHub.addLog(
-                    account.packageName,
-                    "จัดพิกัด App Cloner ไม่สำเร็จ: ${err.message}",
+                    pkg,
+                    "เปิดแอปไม่สำเร็จ: ${err.message}",
                     isError = true
                 )
-            }.isSuccess
-        } else false
-
-        if (!appliedFloatingXml && rooted && settings.autoTileWindows && !isAutoRejoin) {
-            RootHelper.forceStopPackage(account.packageName)
-            delay(250L)
-        }
-
-        if (rooted && (settings.autoLowGraphics || settings.autoMuteAudio)) {
-            RootHelper.applyRobloxLowGraphicsAndMute(
-                packageName = account.packageName,
-                lowGraphics = settings.autoLowGraphics,
-                muteAudio = settings.autoMuteAudio
-            )
-        }
-
-        WatchdogRuntimeHub.markLaunched(account.packageName, isAutoRejoin = isAutoRejoin)
-        pushWorkerSnapshotIfNeeded(settings)
-        // Always launch cleanly without Android Freeform (--windowingMode 5) so App Cloner manages its floating frame
-        val result = RobloxLauncher.launchClone(
-            context = applicationContext,
-            account = account,
-            freeformBounds = null,
-            useRootFreeform = false
-        )
-        result.onSuccess { msg ->
-            WatchdogRuntimeHub.addLog(account.packageName, msg, isError = false)
-            if (rooted && settings.autoTileWindows) {
-                delay(600L)
-                RootHelper.clearStuckFreeformTasks(listOf(account.packageName))
             }
-        }.onFailure { err ->
-            WatchdogRuntimeHub.addLog(
-                account.packageName,
-                "เปิดแอปไม่สำเร็จ: ${err.message}",
-                isError = true
-            )
+            return true
+        } finally {
+            activeRejoinPackages.remove(pkg)
         }
-        return appliedFloatingXml
     }
 
     private fun createNotificationChannel() {

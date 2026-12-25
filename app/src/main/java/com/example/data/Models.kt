@@ -144,6 +144,7 @@ data class KeyRequest(
     val updatedAtMs: Long = System.currentTimeMillis()
 ) {
     companion object {
+        const val PACKAGE_ALL = "ALL"
         const val STATUS_NEED_KEY = "NEED_KEY"
         const val STATUS_LINK_READY = "LINK_READY"
         const val STATUS_KEY_SENT = "KEY_SENT"
@@ -184,16 +185,13 @@ data class RemoteCloudConfig(
     val optFpsCapValue: Int = 5,
     val optPotatoMode: Boolean = true,
     val optPeriodicGc: Boolean = true,
-    val optCompactWindows: Boolean = true,
     val optClearCache: Boolean = true,
     val optDisableAnimations: Boolean = true,
     val optScaleDisplay: Boolean = false,
-    val optScaleDisplayPercent: Int = 100,
+    val optDisplayDpi: Int = 400,
     val optLightWatchdog: Boolean = true,
     val optStripTexturesAndClothing: Boolean = true,
     val optStripWorldLighting: Boolean = true,
-    val optKillBackgroundApps: Boolean = true,
-    val optTrimCloneMemory: Boolean = true,
     val optDisableOverlayPulse: Boolean = true,
     val optSlowOverlayStats: Boolean = true,
     val optSlowHeartbeat: Boolean = true,
@@ -223,16 +221,13 @@ data class WatchdogSettings(
     val optFpsCapValue: Int = 5,
     val optPotatoMode: Boolean = true,
     val optPeriodicGc: Boolean = true,
-    val optCompactWindows: Boolean = true,
     val optClearCache: Boolean = true,
     val optDisableAnimations: Boolean = true,
     val optScaleDisplay: Boolean = false,
-    val optScaleDisplayPercent: Int = 100,
+    val optDisplayDpi: Int = 400,
     val optLightWatchdog: Boolean = true,
     val optStripTexturesAndClothing: Boolean = true,
     val optStripWorldLighting: Boolean = true,
-    val optKillBackgroundApps: Boolean = true,
-    val optTrimCloneMemory: Boolean = true,
     val optDisableOverlayPulse: Boolean = true,
     val optSlowOverlayStats: Boolean = true,
     val optSlowHeartbeat: Boolean = true,

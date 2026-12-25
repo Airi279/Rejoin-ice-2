@@ -54,18 +54,40 @@ object RootHelper {
 
     data class ShellResult(val exitCode: Int, val output: String)
 
+    private const val MAX_SU_OUTPUT_CHARS = 512 * 1024
+
     fun runSuCommand(command: String, timeoutSec: Long = 10L): ShellResult {
         return try {
             val process = ProcessBuilder("su", "-c", command)
                 .redirectErrorStream(true)
                 .start()
+            val outBuilder = StringBuilder()
+            val readerThread = Thread {
+                runCatching {
+                    val buf = CharArray(4096)
+                    process.inputStream.bufferedReader().use { reader ->
+                        while (true) {
+                            val n = reader.read(buf)
+                            if (n < 0) break
+                            val remaining = MAX_SU_OUTPUT_CHARS - outBuilder.length
+                            if (remaining > 0) {
+                                outBuilder.append(buf, 0, minOf(n, remaining))
+                            }
+                        }
+                    }
+                }
+            }.apply {
+                isDaemon = true
+                start()
+            }
             val finished = process.waitFor(timeoutSec, TimeUnit.SECONDS)
             if (!finished) {
                 process.destroyForcibly()
+                runCatching { readerThread.join(250L) }
                 return ShellResult(-1, "timeout")
             }
-            val output = process.inputStream.bufferedReader().use { it.readText() }.trim()
-            ShellResult(process.exitValue(), output)
+            runCatching { readerThread.join(500L) }
+            ShellResult(process.exitValue(), outBuilder.toString().trim())
         } catch (e: Exception) {
             ShellResult(-1, e.message ?: "su failed")
         }
@@ -74,6 +96,41 @@ object RootHelper {
     suspend fun isRooted(): Boolean = withContext(Dispatchers.IO) {
         val result = runSuCommand("id", timeoutSec = 5L)
         result.exitCode == 0 && result.output.contains("uid=0")
+    }
+
+    /**
+     * Checks all given package names in a single `su` call to avoid spawning one shell per clone.
+     * Returns null if the batch command failed so callers can fall back cleanly.
+     */
+    suspend fun getRunningPackages(packages: List<String>): Set<String>? = withContext(Dispatchers.IO) {
+        val valid = packages.filter { isValidPackageName(it) }.toSet()
+        if (valid.isEmpty()) return@withContext emptySet()
+        val res = runSuCommand("ps -A -o NAME", timeoutSec = 6L)
+        if (res.exitCode != 0 || res.output.isBlank()) return@withContext null
+        val running = HashSet<String>()
+        res.output.lineSequence().forEach { raw ->
+            val name = raw.trim()
+            if (name in valid) running.add(name)
+        }
+        running
+    }
+
+    /**
+     * Returns the package name of the currently resumed/focused activity (via `dumpsys activity`).
+     * Used to attribute clipboard key links to the exact clone the user just interacted with.
+     */
+    suspend fun getForegroundPackage(allowedPackages: Set<String> = emptySet()): String? = withContext(Dispatchers.IO) {
+        val cmd = "dumpsys activity activities 2>/dev/null | grep -E 'topResumedActivity|mResumedActivity|mFocusedActivity|mFocusedApp' | head -n 8"
+        val res = runSuCommand(cmd, timeoutSec = 4L)
+        if (res.exitCode != 0 || res.output.isBlank()) return@withContext null
+        val pkgRegex = Regex("""([a-zA-Z0-9._]+)/[a-zA-Z0-9._$]+""")
+        for (line in res.output.lineSequence()) {
+            val match = pkgRegex.find(line) ?: continue
+            val pkg = match.groupValues[1]
+            if (!isValidPackageName(pkg)) continue
+            if (allowedPackages.isEmpty() || pkg in allowedPackages) return@withContext pkg
+        }
+        null
     }
 
     suspend fun isProcessRunning(packageName: String): Boolean = withContext(Dispatchers.IO) {
@@ -280,14 +337,13 @@ object RootHelper {
     fun computeGridBounds(
         context: Context,
         count: Int,
-        forceLandscape: Boolean = false,
-        compact: Boolean = false
+        forceLandscape: Boolean = false
     ): List<Rect> {
         if (count <= 0) return emptyList()
         val safeCount = count.coerceAtMost(100)
         val (screenW, screenH) = readDisplaySize(context, forceLandscape = forceLandscape)
         val (safeTop, safeBottom) = readSafeVerticalInsets(context)
-        return computeGridBoundsForDisplay(screenW, screenH, safeCount, safeTop, safeBottom, compact = compact)
+        return computeGridBoundsForDisplay(screenW, screenH, safeCount, safeTop, safeBottom)
     }
 
     private fun computeGridBoundsForDisplay(
@@ -295,40 +351,13 @@ object RootHelper {
         screenH: Int,
         count: Int,
         safeTop: Int,
-        safeBottom: Int,
-        compact: Boolean = false
+        safeBottom: Int
     ): List<Rect> {
         if (count <= 0) return emptyList()
-        val gap = if (compact) 0 else LAYOUT_GAP_PX
-        val minW = if (compact) 60 else LAYOUT_MIN_CELL_W
-        val minH = if (compact) 36 else LAYOUT_MIN_CELL_H
+        val gap = LAYOUT_GAP_PX
+        val minW = LAYOUT_MIN_CELL_W
+        val minH = LAYOUT_MIN_CELL_H
         val usableH = (screenH - safeTop - safeBottom).coerceAtLeast(100)
-
-        if (compact) {
-            // Pack clones into the smallest non-overlapping mini tiles (60×36, 0px gap) from top-left
-            // instead of stretching 1–4 clones to fill 100% of the screen.
-            val targetMiniW = 60
-            val targetMiniH = 36
-            val colsByTarget = (screenW / targetMiniW).coerceAtLeast(1)
-            val rowsByTarget = (count + colsByTarget - 1) / colsByTarget
-            val cols = if (rowsByTarget * targetMiniH <= usableH) {
-                minOf(count, colsByTarget)
-            } else {
-                ceil(sqrt(count.toDouble() * screenW.toDouble() / usableH.toDouble()))
-                    .toInt()
-                    .coerceIn(1, count)
-            }
-            val rows = (count + cols - 1) / cols
-            val cellW = minOf(targetMiniW, (screenW / cols).coerceAtLeast(1))
-            val cellH = minOf(targetMiniH, (usableH / rows).coerceAtLeast(1))
-            return List(count) { index ->
-                val col = index % cols
-                val row = index / cols
-                val left = col * cellW
-                val top = safeTop + row * cellH
-                Rect(left, top, left + cellW, top + cellH)
-            }
-        }
 
         var bestCols = 0
         var bestScore = Double.POSITIVE_INFINITY
@@ -1026,8 +1055,7 @@ object RootHelper {
     suspend fun tileCloneWindows(
         context: Context,
         packageNames: List<String>,
-        arrangeAppClonerXml: Boolean = true,
-        compact: Boolean = false
+        arrangeAppClonerXml: Boolean = true
     ): WindowTileResult = withContext(Dispatchers.IO) {
         if (packageNames.isEmpty()) {
             return@withContext WindowTileResult(false, 0, "ยังไม่มีตัวโคลนที่เปิดใช้งาน")
@@ -1055,8 +1083,7 @@ object RootHelper {
             screenH,
             packageNames.size.coerceAtMost(100),
             safeTop,
-            safeBottom,
-            compact = compact
+            safeBottom
         )
 
         var xmlArranged = 0
@@ -1561,44 +1588,15 @@ object RootHelper {
     }
 
     /**
-     * Safely stops idle cached background apps (never touches foreground clones or Ice Cream)
-     * and drops Linux pagecache/dentries/inodes to free RAM immediately.
-     */
-    suspend fun killBackgroundAndDropCaches(): Boolean = withContext(Dispatchers.IO) {
-        val cmd = "am kill-all 2>/dev/null || true; sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true"
-        runSuCommand(cmd, timeoutSec = 8L).exitCode == 0
-    }
-
-    /**
-     * Periodically drops Linux pagecache/dentries/inodes without killing any user apps.
-     */
-    suspend fun dropLinuxCaches(): Boolean = withContext(Dispatchers.IO) {
-        val cmd = "sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true"
-        runSuCommand(cmd, timeoutSec = 6L).exitCode == 0
-    }
-
-    /**
-     * Asks running clone processes to aggressively release unused memory caches without killing them.
-     */
-    suspend fun trimCloneMemory(packages: List<String>): Int = withContext(Dispatchers.IO) {
-        val valid = packages.filter { isValidPackageName(it) }.distinct()
-        if (valid.isEmpty()) return@withContext 0
-        val script = valid.joinToString("; ") { pkg ->
-            "am send-trim-memory $pkg RUNNING_CRITICAL 2>/dev/null || true"
-        }
-        val res = runSuCommand(script, timeoutSec = 8L)
-        if (res.exitCode == 0) valid.size else 0
-    }
-
-    /**
-     * Applies reversible Ultra Low system optimizations via Root:
-     * disables system animations and safely scales display resolution down (30–90%, default 50%)
-     * with matching density to reduce GPU/RAM framebuffer usage across many clones.
+     * Applies reversible system optimizations via Root:
+     * disables system animations and/or sets Android smallest-width DPI (`wm density`)
+     * using `density = round(min(physicalW, physicalH) * 160 / displayDpi)` so presets
+     * like 400 / 500 / 600 / 700 work identically to Developer Options → Smallest width.
      */
     suspend fun applySystemTweaks(
         disableAnimations: Boolean,
         scaleDisplay: Boolean,
-        scalePercent: Int = 50
+        displayDpi: Int = 400
     ): Boolean = withContext(Dispatchers.IO) {
         val cmds = mutableListOf<String>()
         if (disableAnimations) {
@@ -1606,33 +1604,17 @@ object RootHelper {
             cmds.add("settings put global transition_animation_scale 0 2>/dev/null || true")
             cmds.add("settings put global animator_duration_scale 0 2>/dev/null || true")
         }
-        if (scaleDisplay && scalePercent < 100) {
+        if (scaleDisplay) {
             val sizeRes = runSuCommand("wm size", timeoutSec = 4L)
-            val densRes = runSuCommand("wm density", timeoutSec = 4L)
             val physSizeMatch = Regex("""Physical size:\s*(\d+)x(\d+)""").find(sizeRes.output)
-            val physDensMatch = Regex("""Physical density:\s*(\d+)""").find(densRes.output)
-            if (physSizeMatch != null) {
-                val w = physSizeMatch.groupValues[1].toIntOrNull() ?: 0
-                val h = physSizeMatch.groupValues[2].toIntOrNull() ?: 0
-                if (w >= 720 && h >= 720) {
-                    val requestedScale = scalePercent.coerceIn(30, 100) / 100.0
-                    val minW = if (w < h) 320.0 else 420.0
-                    val minH = if (h < w) 280.0 else 420.0
-                    val physD = physDensMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
-                    // Keep wm density >= 72 dpi (Android floor) and never clamp density higher than size scale (prevents zoom)
-                    val minScaleForDpi = if (physD > 72) 72.0 / physD.toDouble() else 0.0
-                    val effectiveScale = maxOf(requestedScale, minW / w, minH / h, minScaleForDpi)
-                    val targetW = (w * effectiveScale).toInt().let { it - (it % 2) }
-                    val targetH = (h * effectiveScale).toInt().let { it - (it % 2) }
-                    if (targetW < w && targetH < h) {
-                        cmds.add("wm size ${targetW}x${targetH} 2>/dev/null || true")
-                        if (physD > 0) {
-                            val actualScale = targetW.toDouble() / w.toDouble()
-                            val targetD = (physD * actualScale).roundToInt().coerceAtLeast(72)
-                            cmds.add("wm density $targetD 2>/dev/null || true")
-                        }
-                    }
-                }
+            val w = physSizeMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+            val h = physSizeMatch?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0
+            val minSide = minOf(w, h)
+            if (minSide >= 320) {
+                val safeDp = displayDpi.coerceIn(240, 1000)
+                val targetDensity = ((minSide * 160.0) / safeDp.toDouble()).roundToInt().coerceIn(72, 640)
+                cmds.add("wm size reset 2>/dev/null || true")
+                cmds.add("wm density $targetDensity 2>/dev/null || true")
             }
         }
         if (cmds.isEmpty()) return@withContext true
@@ -1702,7 +1684,7 @@ object RootHelper {
      * Applies both reversible Ultra Low system optimizations via Root.
      */
     suspend fun applyUltraLowSystemTweaks(): Boolean =
-        applySystemTweaks(disableAnimations = true, scaleDisplay = false, scalePercent = 100)
+        applySystemTweaks(disableAnimations = true, scaleDisplay = false, displayDpi = 400)
 
     /**
      * Restores original display size, density, refresh rate, rotation, and Android animation scales.

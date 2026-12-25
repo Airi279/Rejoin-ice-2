@@ -204,13 +204,10 @@ export default function App() {
   const [optPeriodicGc, setOptPeriodicGc] = useState(true);
   const [optStripTextures, setOptStripTextures] = useState(true);
   const [optStripWorld, setOptStripWorld] = useState(true);
-  const [optCompactWindows, setOptCompactWindows] = useState(true);
   const [optClearCache, setOptClearCache] = useState(true);
-  const [optKillBgApps, setOptKillBgApps] = useState(true);
-  const [optTrimCloneMem, setOptTrimCloneMem] = useState(true);
   const [optDisableAnimations, setOptDisableAnimations] = useState(true);
   const [optScaleDisplay, setOptScaleDisplay] = useState(false);
-  const [optScaleDisplayPercent, setOptScaleDisplayPercent] = useState(100);
+  const [optDisplayDpi, setOptDisplayDpi] = useState(400);
   const [optDisableOverlayPulse, setOptDisableOverlayPulse] = useState(true);
   const [optSlowOverlayStats, setOptSlowOverlayStats] = useState(true);
   const [optSlowHeartbeat, setOptSlowHeartbeat] = useState(true);
@@ -1210,7 +1207,7 @@ export default function App() {
                             onChange={(v) => {
                               setter(v);
                               setUltraLowMode(
-                                v && optFpsCapEnabled && optPotatoMode && optPeriodicGc && optStripTextures && optStripWorld && optCompactWindows && optClearCache && optKillBgApps && optTrimCloneMem && optDisableAnimations && optScaleDisplay && optDisableOverlayPulse && optSlowOverlayStats && optSlowHeartbeat && optLockRefreshRate && optHideCoreGui && optLightWatchdog
+                                v && optFpsCapEnabled && optPotatoMode && optPeriodicGc && optStripTextures && optStripWorld && optClearCache && optDisableAnimations && optScaleDisplay && optDisableOverlayPulse && optSlowOverlayStats && optSlowHeartbeat && optLockRefreshRate && optHideCoreGui && optLightWatchdog
                               );
                             }}
                           />
@@ -1231,7 +1228,7 @@ export default function App() {
                             onChange={(v) => {
                               setOptFpsCapEnabled(v);
                               setUltraLowMode(
-                                optDisable3d && v && optPotatoMode && optPeriodicGc && optStripTextures && optStripWorld && optCompactWindows && optClearCache && optKillBgApps && optTrimCloneMem && optDisableAnimations && optScaleDisplay && optDisableOverlayPulse && optSlowOverlayStats && optSlowHeartbeat && optLockRefreshRate && optHideCoreGui && optLightWatchdog
+                                optDisable3d && v && optPotatoMode && optPeriodicGc && optStripTextures && optStripWorld && optClearCache && optDisableAnimations && optScaleDisplay && optDisableOverlayPulse && optSlowOverlayStats && optSlowHeartbeat && optLockRefreshRate && optHideCoreGui && optLightWatchdog
                               );
                             }}
                           />
@@ -1290,12 +1287,9 @@ export default function App() {
                         ['gc', 'ล้างแรม Lua อัตโนมัติ (collectgarbage)', 'คืนหน่วยความจำที่ไม่ได้ใช้ทุก 30 วินาที', optPeriodicGc, setOptPeriodicGc],
                         ['stripTextures', 'ล้างเทกซ์เจอร์ & เสื้อผ้า/ของประดับ + ปิดเสียงในแมพ (Lua)', 'ล้าง TextureID, ลบ Shirt/Pants/Accessory และหยุดเสียง Sound', optStripTextures, setOptStripTextures],
                         ['stripWorld', 'ลบ Sky/Atmosphere/Clouds + ปิดหญ้า/น้ำ (Lua)', 'บังคับ Compatibility, Brightness 0 (วนลูปแบบหน่วงจังหวะกันค้าง)', optStripWorld, setOptStripWorld],
-                        ['compact', 'หน้าต่างเล็กสุดเรียงชิดกัน (0px, 60×36)', 'ย่อทุกจอเล็กสุด 60×36 px เรียงชิดมุมซ้ายบน (ปิดเพื่อขยายเต็มจอ)', optCompactWindows, setOptCompactWindows],
                         ['clearCache', 'ล้างแคชตัวโคลนอัตโนมัติ (Root)', 'ลบเฉพาะ cache/code_cache/logs/http ไม่แตะคุกกี้หรือสคริปต์', optClearCache, setOptClearCache],
-                        ['killBgApps', 'ปิดแอปเบื้องหลัง & เคลียร์แคช Linux (Root)', 'สั่ง am kill-all ตอนเริ่ม และ echo 3 > drop_caches ทุก 5 นาที', optKillBgApps, setOptKillBgApps],
-                        ['trimCloneMem', 'สะกิดตัวโคลนคืนแรมอัตโนมัติ (Root)', 'ส่ง am send-trim-memory RUNNING_CRITICAL ทุก 2 นาที', optTrimCloneMem, setOptTrimCloneMem],
                         ['animations', 'ปิดอนิเมชันระบบ Android (Root)', 'ตั้งค่า scale อนิเมชันหน้าต่างเป็น 0', optDisableAnimations, setOptDisableAnimations],
-                        ['scaleDisplay', `ลดความละเอียดหน้าจอ (เหลือ ~${optScaleDisplayPercent}%) (Root)`, 'คำนวณจากขนาดจอจริงอัตโนมัติ (คงสัดส่วนเดิม + ปรับ density ให้พอดี)', optScaleDisplay, setOptScaleDisplay],
+                        ['scaleDisplay', `ปรับ DPI หน้าจอ (${optDisplayDpi} dp) (Root)`, 'คำนวณ wm density จากขนาดจอจริง (เหมือนตัวเลือกนักพัฒนา • คืนค่าเมื่อปิด)', optScaleDisplay, setOptScaleDisplay],
                         ['disableOverlayPulse', 'ปิดอนิเมชันกระพริบจุดบนแถบลอย', 'ลดการใช้ CPU วาด UI ต่อเนื่องของแถบสถานะ Ice Cream', optDisableOverlayPulse, setOptDisableOverlayPulse],
                         ['slowOverlayStats', 'ลดความถี่อ่านค่า CPU & แถบลอย (10 วิ / 3 วิ)', 'ลดการเรียกคำสั่ง su เพื่ออ่าน /proc/stat ถี่เกินไป', optSlowOverlayStats, setOptSlowOverlayStats],
                         ['slowHeartbeat', 'ลดความถี่ Heartbeat ในเกม (15 วิ)', 'ลดโหลด HTTP :8080 และ Lua ลง 3 เท่า (ยังต่ำกว่าตัดหลุด 90 วิ)', optSlowHeartbeat, setOptSlowHeartbeat],
@@ -1318,10 +1312,7 @@ export default function App() {
                                   gc: optPeriodicGc,
                                   stripTextures: optStripTextures,
                                   stripWorld: optStripWorld,
-                                  compact: optCompactWindows,
                                   clearCache: optClearCache,
-                                  killBgApps: optKillBgApps,
-                                  trimCloneMem: optTrimCloneMem,
                                   animations: optDisableAnimations,
                                   scaleDisplay: optScaleDisplay,
                                   disableOverlayPulse: optDisableOverlayPulse,
@@ -1339,10 +1330,7 @@ export default function App() {
                                     nextMap.gc &&
                                     nextMap.stripTextures &&
                                     nextMap.stripWorld &&
-                                    nextMap.compact &&
                                     nextMap.clearCache &&
-                                    nextMap.killBgApps &&
-                                    nextMap.trimCloneMem &&
                                     nextMap.animations &&
                                     nextMap.scaleDisplay &&
                                     nextMap.disableOverlayPulse &&
@@ -1357,25 +1345,25 @@ export default function App() {
                           </div>
                           {key === 'scaleDisplay' && (
                             <div className="flex flex-wrap gap-1.5">
-                              {[30, 40, 50, 65, 75, 100].map((pct) => (
+                              {[400, 500, 600, 700].map((dpi) => (
                                 <button
-                                  key={pct}
+                                  key={dpi}
                                   type="button"
                                   onClick={() => {
-                                    setOptScaleDisplayPercent(pct);
+                                    setOptDisplayDpi(dpi);
                                     showToast(
                                       optScaleDisplay
-                                        ? `ปรับขนาดหน้าจอเป็น ~${pct}% แล้ว`
-                                        : `เลือกขนาดหน้าจอ ~${pct}% แล้ว (เปิดสวิตช์เพื่อใช้งาน)`
+                                        ? `ปรับ DPI หน้าจอเป็น ${dpi} แล้ว`
+                                        : `เลือก DPI ${dpi} แล้ว (เปิดสวิตช์เพื่อใช้งาน)`
                                     );
                                   }}
-                                  className={`px-2.5 py-1 rounded-lg text-[10.5px] font-semibold border transition-colors ${
-                                    optScaleDisplayPercent === pct
+                                  className={`px-3 py-1 rounded-lg text-[10.5px] font-semibold border transition-colors ${
+                                    optDisplayDpi === dpi
                                       ? 'border-[#4ADE80] text-[#4ADE80] bg-[#173624]/60'
                                       : 'border-[#4A3227] text-[#A68974]'
                                   }`}
                                 >
-                                  {pct}%
+                                  {dpi}
                                 </button>
                               ))}
                             </div>
@@ -2191,7 +2179,7 @@ export default function App() {
                       onChange={(v) => {
                         setOptDisable3d(v);
                         setUltraLowMode(
-                          v && optFpsCapEnabled && optPotatoMode && optPeriodicGc && optStripTextures && optStripWorld && optCompactWindows && optClearCache && optKillBgApps && optTrimCloneMem && optDisableAnimations && optScaleDisplay && optDisableOverlayPulse && optSlowOverlayStats && optSlowHeartbeat && optLockRefreshRate && optHideCoreGui && optLightWatchdog
+                          v && optFpsCapEnabled && optPotatoMode && optPeriodicGc && optStripTextures && optStripWorld && optClearCache && optDisableAnimations && optScaleDisplay && optDisableOverlayPulse && optSlowOverlayStats && optSlowHeartbeat && optLockRefreshRate && optHideCoreGui && optLightWatchdog
                         );
                       }}
                     />
@@ -2210,7 +2198,7 @@ export default function App() {
                         onChange={(v) => {
                           setOptFpsCapEnabled(v);
                           setUltraLowMode(
-                            optDisable3d && v && optPotatoMode && optPeriodicGc && optStripTextures && optStripWorld && optCompactWindows && optClearCache && optKillBgApps && optTrimCloneMem && optDisableAnimations && optScaleDisplay && optDisableOverlayPulse && optSlowOverlayStats && optSlowHeartbeat && optLockRefreshRate && optHideCoreGui && optLightWatchdog
+                            optDisable3d && v && optPotatoMode && optPeriodicGc && optStripTextures && optStripWorld && optClearCache && optDisableAnimations && optScaleDisplay && optDisableOverlayPulse && optSlowOverlayStats && optSlowHeartbeat && optLockRefreshRate && optHideCoreGui && optLightWatchdog
                           );
                         }}
                       />
@@ -2272,12 +2260,9 @@ export default function App() {
                     ['gc', 'ล้างแรม Lua อัตโนมัติ (collectgarbage)', 'คืนหน่วยความจำที่ไม่ได้ใช้ทุก 30 วินาที', optPeriodicGc, setOptPeriodicGc],
                     ['stripTextures', 'ล้างเทกซ์เจอร์ & เสื้อผ้า/ของประดับ + ปิดเสียงในแมพ (Lua)', 'ล้าง TextureID, ลบ Shirt/Pants/Accessory และหยุดเสียง Sound', optStripTextures, setOptStripTextures],
                     ['stripWorld', 'ลบ Sky/Atmosphere/Clouds + ปิดหญ้า/น้ำ (Lua)', 'บังคับ Compatibility, Brightness 0 และลดเอฟเฟกต์ Lighting/Terrain', optStripWorld, setOptStripWorld],
-                    ['compact', 'หน้าต่างเล็กสุดเรียงชิดกัน (0px, 60×36)', 'ย่อทุกจอเล็กสุด 60×36 px เรียงชิดมุมซ้ายบน (ปิดเพื่อขยายเต็มจอ)', optCompactWindows, setOptCompactWindows],
                     ['clearCache', 'ล้างแคชตัวโคลนอัตโนมัติ (Root)', 'ลบเฉพาะ cache/code_cache/logs/http ไม่แตะคุกกี้หรือสคริปต์', optClearCache, setOptClearCache],
-                    ['killBgApps', 'ปิดแอปเบื้องหลัง & เคลียร์แคช Linux (Root)', 'สั่ง am kill-all ตอนเริ่ม และ echo 3 > drop_caches ทุก 5 นาที', optKillBgApps, setOptKillBgApps],
-                    ['trimCloneMem', 'สะกิดตัวโคลนคืนแรมอัตโนมัติ (Root)', 'ส่ง am send-trim-memory RUNNING_CRITICAL ทุก 2 นาที', optTrimCloneMem, setOptTrimCloneMem],
                     ['animations', 'ปิดอนิเมชันระบบ Android (Root)', 'ตั้งค่า scale อนิเมชันหน้าต่างเป็น 0', optDisableAnimations, setOptDisableAnimations],
-                    ['scaleDisplay', `ลดความละเอียดหน้าจอ (เหลือ ~${optScaleDisplayPercent}%) (Root)`, 'คำนวณจากขนาดจอจริงอัตโนมัติ (คงสัดส่วนเดิม + ปรับ density ให้พอดี)', optScaleDisplay, setOptScaleDisplay],
+                    ['scaleDisplay', `ปรับ DPI หน้าจอ (${optDisplayDpi} dp) (Root)`, 'คำนวณ wm density จากขนาดจอจริง (เหมือนตัวเลือกนักพัฒนา • คืนค่าเมื่อปิด)', optScaleDisplay, setOptScaleDisplay],
                     ['disableOverlayPulse', 'ปิดอนิเมชันกระพริบจุดบนแถบลอย', 'ลดการใช้ CPU วาด UI ต่อเนื่องของแถบสถานะ Ice Cream', optDisableOverlayPulse, setOptDisableOverlayPulse],
                     ['slowOverlayStats', 'ลดความถี่อ่านค่า CPU & แถบลอย (10 วิ / 3 วิ)', 'ลดการเรียกคำสั่ง su เพื่ออ่าน /proc/stat ถี่เกินไป', optSlowOverlayStats, setOptSlowOverlayStats],
                     ['slowHeartbeat', 'ลดความถี่ Heartbeat ในเกม (15 วิ)', 'ลดโหลด HTTP :8080 และ Lua ลง 3 เท่า (ยังต่ำกว่าตัดหลุด 90 วิ)', optSlowHeartbeat, setOptSlowHeartbeat],
@@ -2300,10 +2285,7 @@ export default function App() {
                               gc: optPeriodicGc,
                               stripTextures: optStripTextures,
                               stripWorld: optStripWorld,
-                              compact: optCompactWindows,
                               clearCache: optClearCache,
-                              killBgApps: optKillBgApps,
-                              trimCloneMem: optTrimCloneMem,
                               animations: optDisableAnimations,
                               scaleDisplay: optScaleDisplay,
                               disableOverlayPulse: optDisableOverlayPulse,
@@ -2321,10 +2303,7 @@ export default function App() {
                                 nextMap.gc &&
                                 nextMap.stripTextures &&
                                 nextMap.stripWorld &&
-                                nextMap.compact &&
                                 nextMap.clearCache &&
-                                nextMap.killBgApps &&
-                                nextMap.trimCloneMem &&
                                 nextMap.animations &&
                                 nextMap.scaleDisplay &&
                                 nextMap.disableOverlayPulse &&
@@ -2339,21 +2318,21 @@ export default function App() {
                       </div>
                       {key === 'scaleDisplay' && (
                         <div className="flex flex-wrap gap-1.5">
-                          {[30, 40, 50, 65, 75, 100].map((pct) => (
+                          {[400, 500, 600, 700].map((dpi) => (
                             <button
-                              key={`master_pct_${pct}`}
+                              key={`master_dpi_${dpi}`}
                               type="button"
                               onClick={() => {
-                                setOptScaleDisplayPercent(pct);
-                                showToast(`เลือกขนาดหน้าจอ ~${pct}% สำหรับส่งไปคลาวด์แล้ว`);
+                                setOptDisplayDpi(dpi);
+                                showToast(`เลือก DPI ${dpi} สำหรับส่งไปคลาวด์แล้ว`);
                               }}
-                              className={`px-2.5 py-1 rounded-lg text-[10.5px] font-semibold border transition-colors ${
-                                optScaleDisplayPercent === pct
+                              className={`px-3 py-1 rounded-lg text-[10.5px] font-semibold border transition-colors ${
+                                optDisplayDpi === dpi
                                   ? 'border-[#4ADE80] text-[#4ADE80] bg-[#173624]/60'
                                   : 'border-[#4A3227] text-[#A68974]'
                               }`}
                             >
-                              {pct}%
+                              {dpi}
                             </button>
                           ))}
                         </div>

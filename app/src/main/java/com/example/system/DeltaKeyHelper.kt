@@ -43,24 +43,35 @@ object DeltaKeyHelper {
         pkg.length in 3..150 && PACKAGE_NAME_REGEX.matches(pkg)
 
     private fun candidatePathsForPackage(pkg: String): List<String> = listOf(
+        "$ANDROID_DATA_ROOT/$pkg/files/gloop/gloop/external/Internals/Cache/license",
+        "$ANDROID_DATA_ROOT/$pkg/files/gloop/gloop/external/Internals/Cache/.license",
         "$ANDROID_DATA_ROOT/$pkg/files/gloop/external/Internals/Cache/license",
+        "$ANDROID_DATA_ROOT/$pkg/files/gloop/external/Internals/Cache/.license",
         "$ANDROID_DATA_ROOT/$pkg/files/Delta/Internals/Cache/license",
+        "$ANDROID_DATA_ROOT/$pkg/files/Delta/Internals/Cache/.license",
         "$ANDROID_DATA_ROOT/$pkg/files/delta/Internals/Cache/license",
+        "$ANDROID_DATA_ROOT/$pkg/files/delta/Internals/Cache/.license",
+        "$ANDROID_DATA_ROOT/$pkg/files/gloop/gloop/external/Internals/Settings/delta_key",
         "$ANDROID_DATA_ROOT/$pkg/files/gloop/external/Internals/Settings/delta_key",
         "$ANDROID_DATA_ROOT/$pkg/files/Delta/Internals/Settings/delta_key",
         "$ANDROID_DATA_ROOT/$pkg/files/delta/Internals/Settings/delta_key"
     )
 
-    private fun isAllowedTargetPath(path: String, pkg: String): Boolean {
+    private fun isAllowedTargetPath(
+        path: String,
+        pkg: String,
+        allowGlobalPath: Boolean = false
+    ): Boolean {
         val normalized = path.trim()
         if (normalized.isEmpty() || normalized.contains("..") || normalized.contains('\n') || normalized.contains('\r')) {
             return false
         }
         val pkgPrefix = "$ANDROID_DATA_ROOT/$pkg/files/"
-        val isAllowedName = normalized.endsWith("/license") || normalized.endsWith("/delta_key")
-        return (normalized.startsWith(pkgPrefix) && isAllowedName) ||
-            normalized == GLOBAL_DELTA_LICENSE_PATH ||
-            normalized == GLOBAL_DELTA_KEY_PATH
+        val isAllowedName = normalized.endsWith("/license") ||
+            normalized.endsWith("/.license") ||
+            normalized.endsWith("/delta_key")
+        if (normalized.startsWith(pkgPrefix) && isAllowedName) return true
+        return allowGlobalPath && (normalized == GLOBAL_DELTA_LICENSE_PATH || normalized == GLOBAL_DELTA_KEY_PATH)
     }
 
     fun invalidate(packageName: String? = null) {
@@ -120,6 +131,10 @@ object DeltaKeyHelper {
         return cleaned
     }
 
+    private const val MAX_URL_LENGTH = 2048
+    private const val LOGCAT_MAX_AGE_SEC = 5 * 60.0
+    private val LOGCAT_EPOCH_REGEX = Regex("""^\s*(\d+\.\d+)\s+""")
+
     /**
      * Normalizes a single candidate URL string while tolerating unencoded query characters.
      */
@@ -130,13 +145,13 @@ object DeltaKeyHelper {
             val uri = URI(cleaned)
             val scheme = uri.scheme?.lowercase() ?: return@runCatching null
             if ((scheme != "http" && scheme != "https") || uri.host.isNullOrBlank()) return@runCatching null
-            cleaned.take(1024)
+            cleaned.take(MAX_URL_LENGTH)
         }.getOrNull()
         if (parsed != null) return parsed
 
         // Fallback when raw link contains unencoded characters (e.g. | or ^ in query params)
         val host = SIMPLE_HTTP_HOST_REGEX.find(cleaned)?.groupValues?.getOrNull(1)?.substringAfterLast('@')?.substringBefore(':')
-        return if (!host.isNullOrBlank() && host.contains('.')) cleaned.take(1024) else null
+        return if (!host.isNullOrBlank() && host.contains('.')) cleaned.take(MAX_URL_LENGTH) else null
     }
 
     /**
@@ -190,25 +205,37 @@ object DeltaKeyHelper {
     suspend fun grantBackgroundClipboardPermission(appPackageName: String): Boolean = withContext(Dispatchers.IO) {
         if (!isValidPackageName(appPackageName)) return@withContext false
         val qPkg = shQuote(appPackageName)
-        val cmd = "appops set $qPkg READ_CLIPBOARD_IN_BACKGROUND allow 2>/dev/null; appops set $qPkg android:read_clipboard allow 2>/dev/null"
-        RootHelper.runSuCommand(cmd, timeoutSec = 5L).exitCode == 0
+        val bgRes = RootHelper.runSuCommand("appops set $qPkg READ_CLIPBOARD_IN_BACKGROUND allow 2>/dev/null", timeoutSec = 4L)
+        val readRes = RootHelper.runSuCommand("appops set $qPkg android:read_clipboard allow 2>/dev/null", timeoutSec = 4L)
+        bgRes.exitCode == 0 || readRes.exitCode == 0
     }
 
     /**
-     * Scans recent logcat entries (main + system buffers, last ~1500 lines) via Root for a Delta
-     * key-system URL fired by an ACTION_VIEW / browser launch intent. Returns the most recent allowlisted URL.
+     * Scans recent logcat entries (main + system buffers, epoch-timestamped) via Root for a Delta
+     * key-system URL fired within the last 5 minutes. Pattern is derived directly from
+     * [KEY_SYSTEM_HOST_HINTS] so no supported gateway host is ever missed.
      */
     suspend fun sniffRecentKeyLinkFromLogcat(): String? = withContext(Dispatchers.IO) {
-        val cmd = "logcat -d -b main,system -t 1500 2>/dev/null | grep -iE 'action\\.VIEW|dat=https?://|platoboost|platorelay|lootlabs|loot-link|lootlink|lootdest|linkvertise|work\\.ink|deltaexploits|delta-executor|keyrblx|pandadevelopment|luarmor' | tail -n 60"
+        val hostPattern = KEY_SYSTEM_HOST_HINTS.joinToString("|") { it.replace(".", "\\.") }
+        val grepPattern = "action\\.VIEW|dat=https?://|$hostPattern"
+        val cmd = "logcat -d -b main,system -v epoch -t 600 2>/dev/null | grep -iE ${shQuote(grepPattern)} | tail -n 80"
         val res = RootHelper.runSuCommand(cmd, timeoutSec = 6L)
         if (res.exitCode != 0 || res.output.isBlank()) return@withContext null
 
+        val nowEpochSec = System.currentTimeMillis() / 1000.0
         val lines = res.output.lineSequence().toList().asReversed()
         for (line in lines) {
+            val epochMatch = LOGCAT_EPOCH_REGEX.find(line)
+            if (epochMatch != null) {
+                val lineSec = epochMatch.groupValues[1].toDoubleOrNull()
+                if (lineSec != null && nowEpochSec - lineSec > LOGCAT_MAX_AGE_SEC) {
+                    continue
+                }
+            }
             val candidates = extractAllHttpUrls(line)
             for (candidate in candidates) {
                 if (isLikelyKeySystemUrl(candidate)) {
-                    return@withContext candidate.take(1024)
+                    return@withContext candidate.take(MAX_URL_LENGTH)
                 }
             }
         }
@@ -250,9 +277,9 @@ object DeltaKeyHelper {
             }
         }
 
-        // 2. Dynamic Root scan for renamed/custom Delta folders inside this clone's files/
+        // 2. Dynamic Root scan for renamed/custom/nested Delta folders inside this clone's files/
         val filesRoot = "$ANDROID_DATA_ROOT/$packageName/files"
-        val findCmd = "if [ -d ${shQuote(filesRoot)} ]; then find ${shQuote(filesRoot)} -maxdepth 6 -type f \\( -name 'license' -o -name 'delta_key' \\) 2>/dev/null | head -n 1; fi"
+        val findCmd = "if [ -d ${shQuote(filesRoot)} ]; then find ${shQuote(filesRoot)} -maxdepth 7 -type f \\( -name 'license' -o -name '.license' -o -name 'delta_key' \\) 2>/dev/null | head -n 1; fi"
         val findRes = RootHelper.runSuCommand(findCmd, timeoutSec = 8L)
         if (findRes.exitCode == 0 && findRes.output.isNotBlank()) {
             val found = findRes.output.lineSequence().first().trim()
@@ -276,13 +303,35 @@ object DeltaKeyHelper {
         val globalRootRes = RootHelper.runSuCommand(globalScript, timeoutSec = 4L)
         if (globalRootRes.exitCode == 0 && globalRootRes.output.isNotBlank()) {
             val found = globalRootRes.output.lineSequence().first().trim()
-            if (isAllowedTargetPath(found, packageName)) {
+            if (isAllowedTargetPath(found, packageName, allowGlobalPath = true)) {
                 pathCache[packageName] = CachedPath(found, now)
                 return@withContext found
             }
         }
 
         null
+    }
+
+    /**
+     * Finds ALL existing key files (`license`, `.license`, `delta_key`) inside the clone's `files/`
+     * tree, including both `gloop/external/` and nested `gloop/gloop/external/` layouts.
+     */
+    suspend fun findAllKeyFilePaths(packageName: String): List<String> = withContext(Dispatchers.IO) {
+        if (!isValidPackageName(packageName)) return@withContext emptyList()
+        val filesRoot = "$ANDROID_DATA_ROOT/$packageName/files"
+        val findCmd = "if [ -d ${shQuote(filesRoot)} ]; then find ${shQuote(filesRoot)} -maxdepth 7 -type f \\( -name 'license' -o -name '.license' -o -name 'delta_key' \\) 2>/dev/null | head -n 20; fi"
+        val res = RootHelper.runSuCommand(findCmd, timeoutSec = 8L)
+        val discovered = if (res.exitCode == 0 && res.output.isNotBlank()) {
+            res.output.lineSequence()
+                .map { it.trim() }
+                .filter { isAllowedTargetPath(it, packageName, allowGlobalPath = false) }
+                .distinct()
+                .toList()
+        } else {
+            emptyList()
+        }
+        if (discovered.isNotEmpty()) return@withContext discovered
+        listOfNotNull(findKeyFilePath(packageName))
     }
 
     /**
@@ -370,12 +419,14 @@ object DeltaKeyHelper {
 
     /**
      * Writes the validated key into the clone's key file (`Cache/license` or `Settings/delta_key`)
-     * via Root, preserving owner/perms/SELinux.
+     * atomically via Root (`tmp` -> `chown/chmod/restorecon` -> `mv -f`), guarding against
+     * symlink targets and verifying exact written content without logging key material.
      */
     suspend fun writeDeltaKey(
         packageName: String,
         keyValue: String,
-        preferredPath: String = ""
+        preferredPath: String = "",
+        allowGlobalPath: Boolean = false
     ): Result<String> = withContext(Dispatchers.IO) {
         if (!isValidPackageName(packageName)) {
             return@withContext Result.failure(IllegalArgumentException("ชื่อแพ็กเกจไม่ถูกต้อง"))
@@ -383,41 +434,159 @@ object DeltaKeyHelper {
         val cleanKey = sanitizeKeyValue(keyValue)
             ?: return@withContext Result.failure(IllegalArgumentException("รูปแบบคีย์ไม่ถูกต้อง (ต้องเป็นตัวอักษร ASCII บรรทัดเดียว 4-256 ตัว)"))
 
-        val targetPath = when {
-            preferredPath.isNotBlank() && isAllowedTargetPath(preferredPath, packageName) -> preferredPath.trim()
+        val primaryPath = when {
+            preferredPath.isNotBlank() && isAllowedTargetPath(preferredPath, packageName, allowGlobalPath = allowGlobalPath) ->
+                preferredPath.trim()
             else -> findKeyFilePath(packageName) ?: findFallbackTargetForPackage(packageName)
         }
-
-        val parentDir = targetPath.substringBeforeLast('/')
-        val cfgSibling = "$parentDir/.deltaconfig.json"
-        val dataSibling = "$parentDir/data"
-        val qPath = shQuote(targetPath)
-        val qParent = shQuote(parentDir)
-        val qCfg = shQuote(cfgSibling)
-        val qData = shQuote(dataSibling)
-        val qPkgDir = shQuote("$ANDROID_DATA_ROOT/$packageName")
-        val qKey = shQuote(cleanKey)
-
-        val script = buildString {
-            append("OWNER=''; ")
-            append("if [ -f ").append(qPath).append(" ]; then OWNER=$(stat -c '%u:%g' ").append(qPath).append(" 2>/dev/null); fi; ")
-            append("mkdir -p ").append(qParent).append(" && ")
-            append("if [ -z \"${'$'}OWNER\" ] && [ -f ").append(qData).append(" ]; then OWNER=$(stat -c '%u:%g' ").append(qData).append(" 2>/dev/null); fi; ")
-            append("if [ -z \"${'$'}OWNER\" ] && [ -f ").append(qCfg).append(" ]; then OWNER=$(stat -c '%u:%g' ").append(qCfg).append(" 2>/dev/null); fi; ")
-            append("if [ -z \"${'$'}OWNER\" ] && [ -d ").append(qPkgDir).append(" ]; then OWNER=$(stat -c '%u:%g' ").append(qPkgDir).append(" 2>/dev/null); fi; ")
-            append("printf '%s' ").append(qKey).append(" > ").append(qPath).append(" && ")
-            append("if [ -n \"${'$'}OWNER\" ]; then chown \"${'$'}OWNER\" ").append(qPath).append(" 2>/dev/null || true; fi && ")
-            append("chmod 660 ").append(qPath).append(" 2>/dev/null || true; ")
-            append("restorecon ").append(qPath).append(" 2>/dev/null || true; ")
-            append("cat ").append(qPath).append(" >/dev/null")
+        if (!isAllowedTargetPath(primaryPath, packageName, allowGlobalPath = true)) {
+            return@withContext Result.failure(IllegalArgumentException("ปลายทางไฟล์คีย์ไม่อยู่ในโฟลเดอร์ที่อนุญาต"))
         }
 
-        val res = RootHelper.runSuCommand(script, timeoutSec = 8L)
-        if (res.exitCode == 0) {
-            pathCache[packageName] = CachedPath(targetPath, System.currentTimeMillis())
-            Result.success(targetPath)
+        // Mirror the key across ALL discovered clone key files (e.g. both gloop/external and
+        // nested gloop/gloop/external, plus sibling hidden .license files next to license).
+        val discovered = findAllKeyFilePaths(packageName).filter {
+            isAllowedTargetPath(it, packageName, allowGlobalPath = allowGlobalPath)
+        }
+        val targetSet = linkedSetOf<String>()
+        targetSet.add(primaryPath)
+        targetSet.addAll(discovered)
+        targetSet.toList().forEach { p ->
+            if (p.endsWith("/license")) {
+                val siblingHidden = p.removeSuffix("/license") + "/.license"
+                if (isAllowedTargetPath(siblingHidden, packageName, allowGlobalPath = allowGlobalPath)) {
+                    targetSet.add(siblingHidden)
+                }
+            }
+        }
+
+        var succeededCount = 0
+        var lastError = ""
+        val qPkgDir = shQuote("$ANDROID_DATA_ROOT/$packageName")
+        val qKey = shQuote(cleanKey)
+        val expectedBytes = cleanKey.toByteArray(Charsets.UTF_8).size
+
+        for (targetPath in targetSet) {
+            val parentDir = targetPath.substringBeforeLast('/')
+            val tmpPath = "$parentDir/.icecream_key_tmp_${System.nanoTime() and 0x7fffffff}"
+            val cfgSibling = "$parentDir/.deltaconfig.json"
+            val dataSibling = "$parentDir/data"
+            val qPath = shQuote(targetPath)
+            val qTmp = shQuote(tmpPath)
+            val qParent = shQuote(parentDir)
+            val qCfg = shQuote(cfgSibling)
+            val qData = shQuote(dataSibling)
+
+            val script = buildString {
+                append("if [ -L ").append(qParent).append(" ] || [ -L ").append(qPath).append(" ]; then echo 'SYMLINK_REJECTED'; exit 42; fi; ")
+                append("OWNER=''; ")
+                append("if [ -f ").append(qPath).append(" ]; then OWNER=$(stat -c '%u:%g' ").append(qPath).append(" 2>/dev/null); fi; ")
+                append("mkdir -p ").append(qParent).append(" || { echo 'MKDIR_FAILED'; exit 43; }; ")
+                append("if [ -L ").append(qParent).append(" ]; then echo 'SYMLINK_REJECTED'; exit 42; fi; ")
+                append("if [ -z \"${'$'}OWNER\" ] && [ -f ").append(qData).append(" ]; then OWNER=$(stat -c '%u:%g' ").append(qData).append(" 2>/dev/null); fi; ")
+                append("if [ -z \"${'$'}OWNER\" ] && [ -f ").append(qCfg).append(" ]; then OWNER=$(stat -c '%u:%g' ").append(qCfg).append(" 2>/dev/null); fi; ")
+                append("if [ -z \"${'$'}OWNER\" ] && [ -d ").append(qPkgDir).append(" ]; then OWNER=$(stat -c '%u:%g' ").append(qPkgDir).append(" 2>/dev/null); fi; ")
+                append("trap 'rm -f ").append(qTmp).append(" 2>/dev/null || true' EXIT; ")
+                append("printf '%s' ").append(qKey).append(" > ").append(qTmp).append(" || { echo 'WRITE_TMP_FAILED'; exit 44; }; ")
+                append("if [ -n \"${'$'}OWNER\" ]; then chown \"${'$'}OWNER\" ").append(qTmp).append(" 2>/dev/null || true; fi; ")
+                append("chmod 660 ").append(qTmp).append(" 2>/dev/null || chmod 644 ").append(qTmp).append(" 2>/dev/null || true; ")
+                append("restorecon ").append(qTmp).append(" 2>/dev/null || true; ")
+                append("mv -f ").append(qTmp).append(" ").append(qPath).append(" || { echo 'MV_FAILED'; exit 45; }; ")
+                append("if [ -L ").append(qPath).append(" ]; then echo 'SYMLINK_REJECTED'; exit 42; fi; ")
+                append("BYTES=$(wc -c < ").append(qPath).append(" 2>/dev/null | tr -d ' '); ")
+                append("if [ \"${'$'}BYTES\" != \"").append(expectedBytes).append("\" ]; then echo 'VERIFY_SIZE_FAILED'; exit 46; fi; ")
+                append("if [ \"$(cat ").append(qPath).append(" 2>/dev/null)\" != ").append(qKey).append(" ]; then echo 'VERIFY_CONTENT_FAILED'; exit 47; fi; ")
+                append("echo 'OK'")
+            }
+
+            val res = RootHelper.runSuCommand(script, timeoutSec = 8L)
+            if (res.exitCode == 0 && res.output.lineSequence().any { it.trim() == "OK" }) {
+                succeededCount++
+            } else {
+                lastError = res.output.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }
+                    ?: "exit ${res.exitCode}"
+            }
+        }
+
+        if (succeededCount > 0) {
+            pathCache[packageName] = CachedPath(primaryPath, System.currentTimeMillis())
+            Result.success(primaryPath)
         } else {
-            Result.failure(IllegalStateException("เขียนไฟล์คีย์ไม่สำเร็จ: ${res.output.ifBlank { "exit ${res.exitCode}" }}"))
+            Result.failure(IllegalStateException("เขียนไฟล์คีย์ไม่สำเร็จ: $lastError"))
+        }
+    }
+
+    /**
+     * Reads the newest validated single-line Delta key across all discovered key files
+     * (`license`, `.license`, `delta_key`) in both `gloop/external` and `gloop/gloop/external`.
+     * Guards against symlinks and never logs the key content.
+     */
+    suspend fun readDeltaKey(packageName: String): String? = withContext(Dispatchers.IO) {
+        if (!isValidPackageName(packageName)) return@withContext null
+        val paths = findAllKeyFilePaths(packageName)
+        if (paths.isEmpty()) return@withContext null
+
+        var newestMtime = -1L
+        var newestKey: String? = null
+        for (path in paths) {
+            if (!isAllowedTargetPath(path, packageName, allowGlobalPath = true)) continue
+            val qPath = shQuote(path)
+            val cmd = "if [ -f $qPath ] && [ ! -L $qPath ]; then stat -c '%Y' $qPath 2>/dev/null; head -c 512 $qPath 2>/dev/null; fi"
+            val res = RootHelper.runSuCommand(cmd, timeoutSec = 5L)
+            if (res.exitCode != 0 || res.output.isBlank()) continue
+            val lines = res.output.lineSequence().toList()
+            val mtime = lines.firstOrNull()?.trim()?.toLongOrNull() ?: 0L
+            val content = if (lines.size > 1) lines.drop(1).joinToString("\n") else ""
+            val clean = sanitizeKeyValue(content) ?: continue
+            if (mtime >= newestMtime) {
+                newestMtime = mtime
+                newestKey = clean
+            }
+        }
+        newestKey
+    }
+
+    private val UI_BOUNDS_REGEX = Regex("""bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"""")
+    private val GET_KEY_NODE_REGEX = Regex(
+        """<node[^>]*?(?:text="[^"]*get\s*key[^"]*"|content-desc="[^"]*get\s*key[^"]*")[^>]*>""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * Uses Root `uiautomator dump` to locate Delta's "Get key" button on the active screen
+     * and taps its center via `input tap`. Returns failure when no matching button node is visible
+     * (e.g. during loading screens or when rendered inside a non-accessible SurfaceView).
+     */
+    suspend fun autoTapGetKeyButton(): Result<String> = withContext(Dispatchers.IO) {
+        val dumpPath = "/data/local/tmp/icecream_ui_${System.nanoTime() and 0x7fffffff}.xml"
+        val qDump = shQuote(dumpPath)
+        val dumpCmd = "trap 'rm -f $qDump 2>/dev/null || true' EXIT; uiautomator dump $qDump >/dev/null 2>&1 && cat $qDump"
+        val res = RootHelper.runSuCommand(dumpCmd, timeoutSec = 8L)
+        if (res.exitCode != 0 || res.output.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("อ่านหน้าจอด้วย uiautomator ไม่สำเร็จ"))
+        }
+
+        val nodeMatch = GET_KEY_NODE_REGEX.find(res.output)
+            ?: return@withContext Result.failure(NoSuchElementException("ยังไม่พบปุ่ม Get key บนหน้าจอ"))
+
+        val boundsMatch = UI_BOUNDS_REGEX.find(nodeMatch.value)
+            ?: return@withContext Result.failure(IllegalStateException("อ่านพิกัดปุ่ม Get key ไม่สำเร็จ"))
+
+        val x1 = boundsMatch.groupValues[1].toIntOrNull() ?: return@withContext Result.failure(IllegalStateException("พิกัดไม่ถูกต้อง"))
+        val y1 = boundsMatch.groupValues[2].toIntOrNull() ?: return@withContext Result.failure(IllegalStateException("พิกัดไม่ถูกต้อง"))
+        val x2 = boundsMatch.groupValues[3].toIntOrNull() ?: return@withContext Result.failure(IllegalStateException("พิกัดไม่ถูกต้อง"))
+        val y2 = boundsMatch.groupValues[4].toIntOrNull() ?: return@withContext Result.failure(IllegalStateException("พิกัดไม่ถูกต้อง"))
+        if (x2 <= x1 || y2 <= y1) {
+            return@withContext Result.failure(IllegalStateException("ขนาดปุ่ม Get key ไม่ถูกต้อง"))
+        }
+
+        val cx = (x1 + x2) / 2
+        val cy = (y1 + y2) / 2
+        val tapRes = RootHelper.runSuCommand("input tap $cx $cy", timeoutSec = 4L)
+        if (tapRes.exitCode == 0) {
+            Result.success("กดปุ่ม Get key ($cx,$cy) สำเร็จ")
+        } else {
+            Result.failure(IllegalStateException("สั่งกดปุ่ม Get key ไม่สำเร็จ (exit ${tapRes.exitCode})"))
         }
     }
 }
