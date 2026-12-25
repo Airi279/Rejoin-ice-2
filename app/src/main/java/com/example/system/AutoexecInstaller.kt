@@ -381,10 +381,19 @@ $optimizerBlock
             end
         end
 
+        local disconnectStreak = 0
+        local function confirmDisconnectAndStop()
+            if disconnectReported then return end
+            task.wait(2)
+            if not disconnectReported and isDisconnected() then
+                sendDisconnectAndStop()
+            end
+        end
+
         pcall(function()
             GuiService.ErrorMessageChanged:Connect(function(msg)
                 if type(msg) == "string" and msg ~= "" then
-                    task.spawn(sendDisconnectAndStop)
+                    task.spawn(confirmDisconnectAndStop)
                 end
             end)
         end)
@@ -394,7 +403,7 @@ $optimizerBlock
             if overlay then
                 overlay.ChildAdded:Connect(function(child)
                     if child.Name == "ErrorPrompt" then
-                        task.spawn(sendDisconnectAndStop)
+                        task.spawn(confirmDisconnectAndStop)
                     end
                 end)
             end
@@ -402,9 +411,13 @@ $optimizerBlock
 
         local function sendHeartbeat()
             if isDisconnected() then
-                sendDisconnectAndStop()
+                disconnectStreak = disconnectStreak + 1
+                if disconnectStreak >= 2 then
+                    sendDisconnectAndStop()
+                end
                 return
             end
+            disconnectStreak = 0
             local pkg = getPackageName()
             local uname = tostring(localPlayer.Name or "")
             local uid = tostring(localPlayer.UserId or "")

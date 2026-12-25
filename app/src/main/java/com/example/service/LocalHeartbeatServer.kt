@@ -218,10 +218,14 @@ class LocalHeartbeatServer(
         if (raw.isEmpty()) return null
         return runCatching {
             val json = JSONObject(raw)
+            val pkg = json.optString("packageName", "").trim()
+            val username = json.optString("username", "").trim()
+            val userId = json.optString("userId", "").trim()
+            if (pkg.isBlank() && username.isBlank() && userId.isBlank()) return null
             HeartbeatPayload(
-                packageName = json.optString("packageName", "").trim(),
-                username = json.optString("username", "").trim(),
-                userId = json.optString("userId", "").trim(),
+                packageName = pkg,
+                username = username,
+                userId = userId,
                 placeId = json.optString("placeId", "").trim(),
                 jobId = json.optString("jobId", "").trim(),
                 receivedAtMs = System.currentTimeMillis()
