@@ -219,6 +219,7 @@ export default function App() {
   const [autoMuteAudio, setAutoMuteAudio] = useState(true);
   const [showStartPicker, setShowStartPicker] = useState(false);
   const [selectedStartPkgs, setSelectedStartPkgs] = useState<string[]>([]);
+  const [loggingOutPkgs, setLoggingOutPkgs] = useState<Record<string, boolean>>({});
   const [followMaster, setFollowMaster] = useState(false);
   const [autoSendOnRequest, setAutoSendOnRequest] = useState(true);
   const [syncPasscode, setSyncPasscode] = useState('myfarm_2026');
@@ -1648,25 +1649,40 @@ export default function App() {
                   <ToggleSwitch checked={autoSendOnRequest} onChange={setAutoSendOnRequest} />
                 </div>
 
-                {/* Start / Stop All Cloud Clones */}
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => showToast('ส่งคำสั่ง Start ทุกจอ -> ทุกเครื่องคลาวด์แล้ว')}
-                    className="h-[48px] rounded-full bg-[#173624] text-[#4ADE80] font-semibold text-[13px] flex items-center justify-center gap-1 cursor-pointer"
-                  >
-                    <Play className="w-[18px] h-[18px] fill-current" />
-                    <span>Start ทุกจอ</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => showToast('ส่งคำสั่ง Stop ทุกจอ -> ทุกเครื่องคลาวด์แล้ว')}
-                    className="h-[48px] rounded-full bg-[#401A21] text-[#FB7185] font-semibold text-[13px] flex items-center justify-center gap-1 cursor-pointer"
-                  >
-                    <Square className="w-[16px] h-[16px] fill-current" />
-                    <span>Stop ทุกจอ</span>
-                  </button>
-                </div>
+                {/* Start / Stop All Cloud Clones Toggle */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isWatchdogRunning) {
+                      setIsWatchdogRunning(false);
+                      setIsServerRunning(false);
+                      addLog('REMOTE', 'ส่งคำสั่งปิดทุกจอ -> ทุกเครื่องคลาวด์');
+                      showToast('ส่งคำสั่งปิดทุกจอ -> ทุกเครื่องคลาวด์แล้ว');
+                    } else {
+                      setIsWatchdogRunning(true);
+                      setIsServerRunning(true);
+                      addLog('REMOTE', 'ส่งคำสั่งเปิดทุกจอ -> ทุกเครื่องคลาวด์');
+                      showToast('ส่งคำสั่งเปิดทุกจอ -> ทุกเครื่องคลาวด์แล้ว');
+                    }
+                  }}
+                  className={`w-full h-[50px] rounded-full font-bold text-[13.5px] flex items-center justify-center gap-1.5 cursor-pointer border transition-colors ${
+                    isWatchdogRunning
+                      ? 'bg-[#401A21] text-[#FB7185] border-[#FB7185]/45'
+                      : 'bg-[#173624] text-[#4ADE80] border-[#4ADE80]/45'
+                  }`}
+                >
+                  {isWatchdogRunning ? (
+                    <>
+                      <Square className="w-[16px] h-[16px] fill-current" />
+                      <span>ปิดทุกจอ</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play className="w-[18px] h-[18px] fill-current" />
+                      <span>เปิดทุกจอ</span>
+                    </>
+                  )}
+                </button>
 
                 {/* Logout All Cloud Clones */}
                 {pendingLogoutAll === 'all' ? (
@@ -1840,35 +1856,40 @@ export default function App() {
                   </span>
                 </div>
 
-                {/* Worker Start / Stop */}
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsWatchdogRunning(true);
-                      setIsServerRunning(true);
-                      addLog('REMOTE', `ส่งคำสั่ง Start -> ${savedDeviceName}`);
-                      showToast(`ส่งคำสั่ง Start ไปที่ ${savedDeviceName} แล้ว`);
-                    }}
-                    className="h-[46px] rounded-full bg-[#173624] text-[#4ADE80] font-semibold text-[13px] flex items-center justify-center gap-1 cursor-pointer"
-                  >
-                    <Play className="w-[16px] h-[16px] fill-current" />
-                    <span>Start</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
+                {/* Worker Start / Stop Toggle */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isWatchdogRunning) {
                       setIsWatchdogRunning(false);
                       setIsServerRunning(false);
-                      addLog('REMOTE', `ส่งคำสั่ง Stop -> ${savedDeviceName}`);
-                      showToast(`ส่งคำสั่ง Stop ไปที่ ${savedDeviceName} แล้ว`);
-                    }}
-                    className="h-[46px] rounded-full bg-[#401A21] text-[#FB7185] font-semibold text-[13px] flex items-center justify-center gap-1 cursor-pointer"
-                  >
-                    <Square className="w-[14px] h-[14px] fill-current" />
-                    <span>Stop</span>
-                  </button>
-                </div>
+                      addLog('REMOTE', `ส่งคำสั่งปิด -> ${savedDeviceName}`);
+                      showToast(`ส่งคำสั่งปิดไปที่ ${savedDeviceName} แล้ว`);
+                    } else {
+                      setIsWatchdogRunning(true);
+                      setIsServerRunning(true);
+                      addLog('REMOTE', `ส่งคำสั่งเปิด -> ${savedDeviceName}`);
+                      showToast(`ส่งคำสั่งเปิดไปที่ ${savedDeviceName} แล้ว`);
+                    }
+                  }}
+                  className={`w-full h-[46px] rounded-full font-bold text-[13px] flex items-center justify-center gap-1.5 cursor-pointer border transition-colors ${
+                    isWatchdogRunning
+                      ? 'bg-[#401A21] text-[#FB7185] border-[#FB7185]/45'
+                      : 'bg-[#173624] text-[#4ADE80] border-[#4ADE80]/45'
+                  }`}
+                >
+                  {isWatchdogRunning ? (
+                    <>
+                      <Square className="w-[15px] h-[15px] fill-current" />
+                      <span>ปิด</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play className="w-[16px] h-[16px] fill-current" />
+                      <span>เปิด</span>
+                    </>
+                  )}
+                </button>
 
                 {/* Clone Slot Status Chips */}
                 {enabledClones.length > 0 && (
@@ -1932,21 +1953,33 @@ export default function App() {
                           </div>
                           <button
                             type="button"
+                            disabled={!!loggingOutPkgs[slot.packageName]}
                             onClick={() => {
-                              setClones((prev) =>
-                                prev.map((c) =>
-                                  c.packageName === slot.packageName
-                                    ? { ...c, status: 'DISCONNECTED', lastSignalSec: null }
-                                    : c
-                                )
-                              );
-                              addLog('REMOTE', `สั่งล็อกเอาต์ ${slot.username || slot.packageName} และคืนจอว่างแล้ว`);
-                              showToast(`ส่งคำสั่งล็อกเอาต์ ${slot.username || slot.packageName} แล้ว`);
+                              if (loggingOutPkgs[slot.packageName]) return;
+                              const pkg = slot.packageName;
+                              const label = slot.username || pkg;
+                              setLoggingOutPkgs((prev) => ({ ...prev, [pkg]: true }));
+                              window.setTimeout(() => {
+                                setClones((prev) =>
+                                  prev.map((c) =>
+                                    c.packageName === pkg
+                                      ? { ...c, status: 'DISCONNECTED', lastSignalSec: null }
+                                      : c
+                                  )
+                                );
+                                setLoggingOutPkgs((prev) => {
+                                  const next = { ...prev };
+                                  delete next[pkg];
+                                  return next;
+                                });
+                                addLog('REMOTE', `สั่งล็อกเอาต์ ${label} และคืนจอว่างแล้ว`);
+                                showToast(`ส่งคำสั่งล็อกเอาต์ ${label} แล้ว`);
+                              }, 1000);
                             }}
-                            className="h-[38px] px-3 rounded-full bg-[#401A21] text-[#FB7185] text-[12px] font-semibold flex items-center gap-1 shrink-0 cursor-pointer hover:bg-[#52222B]"
+                            className="h-[38px] px-3 rounded-full bg-[#401A21] text-[#FB7185] text-[12px] font-semibold flex items-center gap-1 shrink-0 cursor-pointer hover:bg-[#52222B] disabled:opacity-60"
                           >
                             <LogOut className="w-3.5 h-3.5" />
-                            <span>สั่งออก</span>
+                            <span>{loggingOutPkgs[slot.packageName] ? 'กำลังออก...' : 'สั่งออก'}</span>
                           </button>
                         </div>
                       ))}

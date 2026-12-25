@@ -16,6 +16,7 @@ import com.example.data.AppPreferencesRepository
 import com.example.data.AutoexecFolderInfo
 import com.example.data.CheckMethod
 import com.example.data.CloneAccount
+import com.example.data.CloneStatus
 import com.example.data.CookieCopyFormat
 import com.example.data.DeviceMode
 import com.example.data.KeyReply
@@ -25,6 +26,7 @@ import com.example.data.RemoteCommand
 import com.example.data.VaultAccountEntry
 import com.example.data.VaultCategory
 import com.example.data.WatchdogSettings
+import com.example.data.WorkerSlotState
 import com.example.data.WorkerStatusSnapshot
 import com.example.service.WatchdogForegroundService
 import com.example.service.WatchdogRuntimeHub
@@ -49,6 +51,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -91,6 +95,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // Per-device cooldown so Master won't double-send while Worker is booting/consuming deliveries
     private val lastAutoFulfillByDevice = mutableMapOf<String, Long>()
     private val autoFulfillCooldownMs = 35_000L
+    private val idleLogoutMutex = Mutex()
+    private val pendingLogoutTtlMs = 90_000L
+    private val pendingLogoutSlotExpiry = mutableMapOf<String, Long>()
+    private val pendingLogoutEntryExpiry = mutableMapOf<String, Long>()
 
     private val _hasOverlayPermission = MutableStateFlow(checkOverlayPermission())
     val hasOverlayPermission: StateFlow<Boolean> = _hasOverlayPermission.asStateFlow()
@@ -124,7 +132,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 delay(1000L)
             }
         }
-        // Lightweight 15s poll in Master Mode: check workers & keyRequests only;
+        // Lightweight 30s poll in Master Mode: check workers & keyRequests only;
         // fetch full cookie vault ONLY when a worker actually requests cookies.
         viewModelScope.launch {
             while (isActive) {
@@ -132,7 +140,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (s.deviceMode == DeviceMode.MASTER && s.isSyncConfigured) {
                     syncVaultAndWorkersInternal(s, showFeedback = false, includeVault = false)
                 }
-                delay(15_000L)
+                delay(30_000L)
+            }
+        }
+        // Lightweight 30s poll in Worker Mode while Rejoin/Watchdog is OFF:
+        // handles Master REMOTE_LOGOUT / REMOTE_LOGOUT_ALL / START_ALL commands;
+        // other commands (STOP_ALL / DEPLOY) stay queued until Watchdog starts.
+        viewModelScope.launch {
+            while (isActive) {
+                val s = repository.settingsFlow.first()
+                if (s.deviceMode == DeviceMode.WORKER && s.isSyncConfigured && !isWatchdogRunning.value) {
+                    pollWorkerLogoutCommandsWhenIdle(s)
+                }
+                delay(30_000L)
             }
         }
     }
@@ -1240,18 +1260,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val workersRes = FirebaseVaultClient.fetchWorkers(s.firebaseDbUrl, s.syncPasscode)
         val keyRequestsRes = FirebaseVaultClient.fetchKeyRequests(s.firebaseDbUrl, s.syncPasscode)
-        workersRes.onSuccess { WatchdogRuntimeHub.setWorkerSnapshots(it) }
+        workersRes.onSuccess { WatchdogRuntimeHub.setWorkerSnapshots(applyPendingLogoutToWorkers(it)) }
         keyRequestsRes.onSuccess { WatchdogRuntimeHub.setKeyRequests(it) }
 
-        val workers = workersRes.getOrNull().orEmpty()
+        val workers = workersRes.getOrNull()?.let { applyPendingLogoutToWorkers(it) }.orEmpty()
         val hasCookieRequest = workers.any { it.requestedSlots > 0 }
         val shouldFetchVault = includeVault || (s.deviceMode == DeviceMode.MASTER && s.autoSendOnRequest && hasCookieRequest)
 
         val accountsRes = if (shouldFetchVault) {
             FirebaseVaultClient.fetchAllAccounts(s.firebaseDbUrl, s.syncPasscode).also { res ->
                 res.onSuccess { remoteList ->
-                    repository.replaceVaultEntries(remoteList)
-                    WatchdogRuntimeHub.setVaultEntries(remoteList)
+                    val filtered = applyPendingLogoutToVault(remoteList)
+                    repository.replaceVaultEntries(filtered)
+                    WatchdogRuntimeHub.setVaultEntries(filtered)
                 }
             }
         } else null
@@ -1502,26 +1523,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 emitMessage("ยังไม่ได้ตั้งค่าการซิงก์ Firebase")
                 return@launch
             }
+            val tapAtMs = System.currentTimeMillis()
             val cmd = RemoteCommand(
                 id = "cmd_${UUID.randomUUID().toString().replace("-", "").take(12)}",
                 action = RemoteCommand.ACTION_REMOTE_LOGOUT,
                 targetDeviceId = targetDeviceId.ifBlank { "ANY" },
                 targetPackage = targetPackage,
                 entryId = entryId,
-                createdAtMs = System.currentTimeMillis()
+                createdAtMs = tapAtMs
             )
-            _isBusy.value = true
-            try {
-                FirebaseVaultClient.enqueueCommand(s.firebaseDbUrl, s.syncPasscode, cmd)
-                    .onSuccess {
-                        emitMessage("ส่งคำสั่งล็อกเอาต์ไปยังเครื่องคลาวด์แล้ว (คืนจอว่าง + ย้ายกลับพร้อมใช้)")
+            // Keep UI unlocked so the operator can rapidly tap logout down the list
+            FirebaseVaultClient.enqueueCommand(s.firebaseDbUrl, s.syncPasscode, cmd)
+                .onSuccess {
+                    val expiry = System.currentTimeMillis() + pendingLogoutTtlMs
+                    if (targetPackage.isNotBlank()) {
+                        if (targetDeviceId.isNotBlank() && targetDeviceId != "ANY") {
+                            pendingLogoutSlotExpiry["$targetDeviceId|$targetPackage"] = expiry
+                        } else {
+                            workerSnapshots.value.forEach { w ->
+                                if (w.slotStatuses.any { it.packageName == targetPackage }) {
+                                    pendingLogoutSlotExpiry["${w.deviceId}|$targetPackage"] = expiry
+                                }
+                            }
+                        }
                     }
-                    .onFailure { err ->
-                        emitMessage("ส่งคำสั่งล็อกเอาต์ไม่สำเร็จ: ${err.message}")
+                    if (entryId.isNotBlank()) {
+                        pendingLogoutEntryExpiry[entryId] = expiry
                     }
-            } finally {
-                _isBusy.value = false
-            }
+                    val remaining = (1_000L - (System.currentTimeMillis() - tapAtMs)).coerceAtLeast(0L)
+                    if (remaining > 0L) delay(remaining)
+                    removeLoggedOutFromLocalUi()
+                    emitMessage("สั่งออกแล้ว — รอเครื่องรองล้างคุกกี้ตามรอบ 30 วิ")
+                }
+                .onFailure { err ->
+                    emitMessage("ส่งคำสั่งล็อกเอาต์ไม่สำเร็จ: ${err.message}")
+                }
         }
     }
 
@@ -1545,17 +1581,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 emitMessage("ยังไม่ได้ตั้งค่าการซิงก์ Firebase")
                 return@launch
             }
+            val tapAtMs = System.currentTimeMillis()
             val cmd = RemoteCommand(
                 id = "cmd_${UUID.randomUUID().toString().replace("-", "").take(12)}",
                 action = RemoteCommand.ACTION_REMOTE_LOGOUT_ALL,
                 targetDeviceId = targetDeviceId.ifBlank { "ANY" },
-                createdAtMs = System.currentTimeMillis()
+                createdAtMs = tapAtMs
             )
             _isBusy.value = true
             try {
                 FirebaseVaultClient.enqueueCommand(s.firebaseDbUrl, s.syncPasscode, cmd)
                     .onSuccess {
-                        emitMessage("ส่งคำสั่งออกจากระบบทั้งหมด -> $targetLabel แล้ว (คืนจอว่าง + ย้ายกลับพร้อมใช้)")
+                        val expiry = System.currentTimeMillis() + pendingLogoutTtlMs
+                        workerSnapshots.value
+                            .filter { targetDeviceId.isBlank() || targetDeviceId == "ANY" || it.deviceId == targetDeviceId }
+                            .forEach { w ->
+                                w.slotStatuses.forEach { slot ->
+                                    pendingLogoutSlotExpiry["${w.deviceId}|${slot.packageName}"] = expiry
+                                    if (slot.entryId.isNotBlank()) {
+                                        pendingLogoutEntryExpiry[slot.entryId] = expiry
+                                    }
+                                }
+                            }
+                        val remaining = (1_000L - (System.currentTimeMillis() - tapAtMs)).coerceAtLeast(0L)
+                        if (remaining > 0L) delay(remaining)
+                        removeLoggedOutFromLocalUi()
+                        emitMessage("ส่งคำสั่งออกจากระบบทั้งหมด -> $targetLabel แล้ว")
                     }
                     .onFailure { err ->
                         emitMessage("ส่งคำสั่งออกจากระบบทั้งหมดไม่สำเร็จ: ${err.message}")
@@ -1563,6 +1614,83 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } finally {
                 _isBusy.value = false
             }
+        }
+    }
+
+    private fun prunePendingLogouts(nowMs: Long) {
+        pendingLogoutSlotExpiry.entries.removeAll { it.value <= nowMs }
+        pendingLogoutEntryExpiry.entries.removeAll { it.value <= nowMs }
+    }
+
+    private fun isSlotStatusActive(status: String): Boolean =
+        status == CloneStatus.IN_GAME.name ||
+            status == CloneStatus.KEY_REQUIRED.name ||
+            status == CloneStatus.WAITING.name
+
+    private fun applyPendingLogoutToWorkers(workers: List<WorkerStatusSnapshot>): List<WorkerStatusSnapshot> {
+        val nowMs = System.currentTimeMillis()
+        prunePendingLogouts(nowMs)
+        if (pendingLogoutSlotExpiry.isEmpty() && pendingLogoutEntryExpiry.isEmpty()) return workers
+        return workers.map { w ->
+            var changed = false
+            val nextSlots = w.slotStatuses.map { slot ->
+                val slotKey = "${w.deviceId}|${slot.packageName}"
+                val pendingSlot = slotKey in pendingLogoutSlotExpiry
+                val pendingEntry = slot.entryId.isNotBlank() && slot.entryId in pendingLogoutEntryExpiry
+                if (!pendingSlot && !pendingEntry) return@map slot
+                if (!isSlotStatusActive(slot.status)) {
+                    // Remote confirmed logged out — drop TTL entry early
+                    pendingLogoutSlotExpiry.remove(slotKey)
+                    if (slot.entryId.isNotBlank()) pendingLogoutEntryExpiry.remove(slot.entryId)
+                    return@map slot
+                }
+                changed = true
+                slot.copy(
+                    status = CloneStatus.DISCONNECTED.name,
+                    username = "",
+                    entryId = ""
+                )
+            }
+            if (!changed) w
+            else {
+                val activeCount = nextSlots.count { isSlotStatusActive(it.status) }
+                val freeCount = (w.totalSlots - activeCount).coerceAtLeast(0)
+                w.copy(
+                    activeSlots = activeCount,
+                    freeSlots = freeCount,
+                    slotStatuses = nextSlots
+                )
+            }
+        }
+    }
+
+    private fun applyPendingLogoutToVault(entries: List<VaultAccountEntry>): List<VaultAccountEntry> {
+        val nowMs = System.currentTimeMillis()
+        prunePendingLogouts(nowMs)
+        if (pendingLogoutEntryExpiry.isEmpty()) return entries
+        return entries.map { item ->
+            if (item.id !in pendingLogoutEntryExpiry) return@map item
+            if (item.category != VaultCategory.FARMING) {
+                pendingLogoutEntryExpiry.remove(item.id)
+                return@map item
+            }
+            item.copy(
+                category = VaultCategory.READY,
+                assignedDevice = "",
+                assignedPackage = "",
+                updatedAtMs = nowMs
+            )
+        }
+    }
+
+    private suspend fun removeLoggedOutFromLocalUi() {
+        val nextWorkers = applyPendingLogoutToWorkers(workerSnapshots.value)
+        WatchdogRuntimeHub.setWorkerSnapshots(nextWorkers)
+        if (pendingLogoutEntryExpiry.isNotEmpty()) {
+            val currentVault = repository.vaultEntriesFlow.first()
+            val nextVault = applyPendingLogoutToVault(currentVault)
+            repository.replaceVaultEntries(nextVault)
+            WatchdogRuntimeHub.setVaultEntries(nextVault)
         }
     }
 
@@ -1965,6 +2093,215 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (s.isSyncConfigured) {
                 FirebaseVaultClient.deleteKeyRequest(s.firebaseDbUrl, s.syncPasscode, request.id)
             }
+        }
+    }
+
+    private suspend fun pollWorkerLogoutCommandsWhenIdle(settings: WatchdogSettings) {
+        idleLogoutMutex.withLock {
+            if (isWatchdogRunning.value || settings.deviceMode != DeviceMode.WORKER || !settings.isSyncConfigured) {
+                return@withLock
+            }
+            val deviceId = repository.ensureDeviceId()
+            val deviceName = settings.deviceName.ifBlank { "Cloud-01" }
+            val commands = FirebaseVaultClient.fetchCommandsForDevice(
+                baseUrl = settings.firebaseDbUrl,
+                passcode = settings.syncPasscode,
+                deviceId = deviceId,
+                deviceName = deviceName
+            ).getOrNull() ?: return@withLock
+
+            val idleCommands = commands.filter {
+                it.action == RemoteCommand.ACTION_REMOTE_LOGOUT ||
+                    it.action == RemoteCommand.ACTION_REMOTE_LOGOUT_ALL ||
+                    it.action == RemoteCommand.ACTION_START_ALL
+            }
+            if (idleCommands.isEmpty()) return@withLock
+
+            val rooted = WatchdogRuntimeHub.isRooted.value ?: RootHelper.isRooted().also {
+                WatchdogRuntimeHub.setRooted(it)
+            }
+            var didLogout = false
+
+            for (cmd in idleCommands) {
+                if (isWatchdogRunning.value) return@withLock
+                when (cmd.action) {
+                    RemoteCommand.ACTION_START_ALL -> {
+                        if (didLogout) {
+                            pushWorkerSnapshotWhenIdle(settings)
+                            didLogout = false
+                        }
+                        FirebaseVaultClient.deleteCommand(settings.firebaseDbUrl, settings.syncPasscode, cmd.id)
+                        WatchdogRuntimeHub.addLog(
+                            "REMOTE",
+                            "ได้รับคำสั่งเริ่มทำงานจากเครื่องหลักขณะปิดรีจอย -> เปิดรีจอยและทุกจอแล้ว"
+                        )
+                        WatchdogForegroundService.startAndLaunchAll(appContext)
+                        return@withLock
+                    }
+
+                    RemoteCommand.ACTION_REMOTE_LOGOUT -> {
+                        val currentAccounts = repository.accountsFlow.first()
+                        val targetAcc = when {
+                            cmd.targetPackage.isNotBlank() -> currentAccounts.firstOrNull { it.packageName == cmd.targetPackage }
+                            cmd.entryId.isNotBlank() -> currentAccounts.firstOrNull { it.activeVaultEntryId == cmd.entryId }
+                            else -> null
+                        }
+                        if (targetAcc == null) {
+                            // Keep broadcast commands untouched if the slot belongs to another Worker
+                            val isExplicitTarget = cmd.targetDeviceId == deviceId ||
+                                cmd.targetDeviceId.equals(deviceName, ignoreCase = true)
+                            if (isExplicitTarget) {
+                                if (cmd.entryId.isNotBlank()) {
+                                    releaseVaultEntryToReadyWhenIdle(cmd.entryId, settings)
+                                }
+                                FirebaseVaultClient.deleteCommand(settings.firebaseDbUrl, settings.syncPasscode, cmd.id)
+                            }
+                            continue
+                        }
+                        val pkg = targetAcc.packageName
+                        val entryIdToRelease = cmd.entryId.ifBlank { targetAcc.activeVaultEntryId }
+                        val cleared = if (rooted) {
+                            RootHelper.forceStopAndClearCookie(appContext, pkg)
+                        } else {
+                            false
+                        }
+                        CookieValidator.invalidate(pkg)
+                        repository.updateActiveVaultBinding(pkg, "", "")
+                        WatchdogRuntimeHub.clearRuntimeAfterLogout(pkg)
+                        if (entryIdToRelease.isNotBlank()) {
+                            releaseVaultEntryToReadyWhenIdle(entryIdToRelease, settings)
+                        }
+                        FirebaseVaultClient.deleteCommand(settings.firebaseDbUrl, settings.syncPasscode, cmd.id)
+                        val note = when {
+                            !rooted -> " (ไม่มีสิทธิ์ Root: ล้างแค่สถานะผูกบัญชี)"
+                            !cleared -> " (ล้างไฟล์คุกกี้ไม่สำเร็จบางส่วน)"
+                            else -> ""
+                        }
+                        WatchdogRuntimeHub.addLog(
+                            "REMOTE",
+                            "ล็อกเอาต์ ${targetAcc.displayLabel} ขณะปิดรีจอยแล้ว$note"
+                        )
+                        didLogout = true
+                    }
+
+                    RemoteCommand.ACTION_REMOTE_LOGOUT_ALL -> {
+                        val currentAccounts = repository.accountsFlow.first()
+                        var clearedCount = 0
+                        for (acc in currentAccounts) {
+                            val pkg = acc.packageName
+                            val entryIdToRelease = acc.activeVaultEntryId
+                            if (rooted && RootHelper.forceStopAndClearCookie(appContext, pkg)) {
+                                clearedCount++
+                            }
+                            CookieValidator.invalidate(pkg)
+                            repository.updateActiveVaultBinding(pkg, "", "")
+                            WatchdogRuntimeHub.clearRuntimeAfterLogout(pkg)
+                            if (entryIdToRelease.isNotBlank()) {
+                                releaseVaultEntryToReadyWhenIdle(entryIdToRelease, settings)
+                            }
+                        }
+                        FirebaseVaultClient.deleteCommand(settings.firebaseDbUrl, settings.syncPasscode, cmd.id)
+                        val note = if (rooted) {
+                            "ล้างคุกกี้ $clearedCount/${currentAccounts.size} จอ"
+                        } else {
+                            "ไม่มีสิทธิ์ Root: ล้างสถานะผูกบัญชี ${currentAccounts.size} จอ"
+                        }
+                        WatchdogRuntimeHub.addLog(
+                            "REMOTE",
+                            "ได้รับคำสั่งออกจากระบบทั้งหมดจากเครื่องหลักขณะปิดรีจอย ($note)"
+                        )
+                        didLogout = true
+                    }
+                }
+            }
+
+            if (didLogout) {
+                pushWorkerSnapshotWhenIdle(settings)
+            }
+        }
+    }
+
+    private suspend fun releaseVaultEntryToReadyWhenIdle(
+        entryId: String,
+        settings: WatchdogSettings
+    ) {
+        val now = System.currentTimeMillis()
+        var updatedEntry: VaultAccountEntry? = null
+        repository.updateVaultEntries { list ->
+            list.map { item ->
+                if (item.id == entryId) {
+                    val next = item.copy(
+                        category = VaultCategory.READY,
+                        assignedDevice = "",
+                        assignedPackage = "",
+                        updatedAtMs = now
+                    )
+                    updatedEntry = next
+                    next
+                } else item
+            }
+        }
+        val currentList = repository.vaultEntriesFlow.first()
+        WatchdogRuntimeHub.setVaultEntries(currentList)
+
+        val entryToPush = updatedEntry ?: if (settings.isSyncConfigured) {
+            FirebaseVaultClient.fetchAllAccounts(settings.firebaseDbUrl, settings.syncPasscode)
+                .getOrNull()
+                ?.firstOrNull { it.id == entryId }
+                ?.copy(
+                    category = VaultCategory.READY,
+                    assignedDevice = "",
+                    assignedPackage = "",
+                    updatedAtMs = now
+                )
+        } else null
+
+        if (entryToPush != null && settings.isSyncConfigured) {
+            FirebaseVaultClient.upsertAccount(settings.firebaseDbUrl, settings.syncPasscode, entryToPush)
+        }
+    }
+
+    private suspend fun pushWorkerSnapshotWhenIdle(settings: WatchdogSettings) {
+        if (settings.deviceMode != DeviceMode.WORKER || !settings.isSyncConfigured) return
+        val deviceId = repository.ensureDeviceId()
+        val deviceName = settings.deviceName.ifBlank { "Cloud-01" }
+        val enabledAccounts = repository.accountsFlow.first().filter { it.enabled }
+        val runtimeMap = WatchdogRuntimeHub.runtimeStates.value
+        val slotStates = enabledAccounts.map { acc ->
+            val rt = runtimeMap[acc.packageName]
+            val status = rt?.status ?: CloneStatus.DISCONNECTED
+            WorkerSlotState(
+                packageName = acc.packageName,
+                status = status.name,
+                username = rt?.onlineUsername?.ifBlank { null } ?: acc.robloxUsername,
+                entryId = acc.activeVaultEntryId,
+                placeId = rt?.activePlaceId?.ifBlank { null } ?: acc.placeId,
+                lastSeenMs = maxOf(rt?.lastHeartbeatMs ?: 0L, rt?.lastLaunchMs ?: 0L)
+            )
+        }
+        val activeSlots = slotStates.count {
+            it.status == CloneStatus.IN_GAME.name ||
+                it.status == CloneStatus.WAITING.name ||
+                it.status == CloneStatus.KEY_REQUIRED.name
+        }
+        val freeSlots = (enabledAccounts.size - activeSlots).coerceAtLeast(0)
+        // Report requestedSlots = 0 while Watchdog is off so Master won't auto-push new cookies
+        val snapshot = WorkerStatusSnapshot(
+            deviceId = deviceId,
+            deviceName = deviceName,
+            totalSlots = enabledAccounts.size,
+            activeSlots = activeSlots,
+            freeSlots = freeSlots,
+            requestedSlots = 0,
+            updatedAtMs = System.currentTimeMillis(),
+            slotStatuses = slotStates
+        )
+        FirebaseVaultClient.pushWorkerStatus(
+            baseUrl = settings.firebaseDbUrl,
+            passcode = settings.syncPasscode,
+            snapshot = snapshot
+        ).onSuccess {
+            WatchdogRuntimeHub.setSyncStatusText("ซิงก์หลังล็อกเอาต์แล้ว ($deviceName • ว่าง $freeSlots/${enabledAccounts.size})")
         }
     }
 
