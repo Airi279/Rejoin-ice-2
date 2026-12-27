@@ -40,8 +40,8 @@ fun MasterVaultScreen(
 ) {
     Column(modifier = modifier.fillMaxSize()) {
         MeltingChocolateDripHeader(
-            title = "คลังคุกกี้",
-            subtitle = "จัดการ 4 หมวด • id:pass:cookie",
+            title = "คลังคุกกี้ Master",
+            subtitle = "แยกจากเครื่องคลาวด์ • id:pass:cookie",
             trailing = modeSwitcher
         )
 
@@ -76,6 +76,10 @@ fun MasterVaultScreen(
                         onDeployToFreeSlot = onDeployToFreeSlot,
                         onRemoteLogout = onRemoteLogout,
                         onSyncNow = onSyncNow,
+                        headerTitle = "คลังคุกกี้ Master",
+                        subtitleOverride = if (isSyncConfigured) "ทั้งหมด ${entries.size} ไอดี • ซิงก์ส่งเครื่องคลาวด์"
+                        else "ทั้งหมด ${entries.size} ไอดี • เก็บเฉพาะ Master",
+                        showSyncButton = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }

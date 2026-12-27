@@ -82,7 +82,9 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.CloneAccount
+import com.example.data.CloneStatus
 import com.example.data.DeviceMode
+import com.example.service.WatchdogRuntimeHub
 import com.example.system.AutoexecInstaller
 import com.example.ui.MainViewModel
 import com.example.ui.components.CaramelPillButton
@@ -137,9 +139,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        WatchdogRuntimeHub.setAppInForeground(true)
         if (viewModel.settings.value.deviceMode == DeviceMode.WORKER) {
             viewModel.refreshPermissionStates()
         }
+    }
+
+    override fun onPause() {
+        WatchdogRuntimeHub.setAppInForeground(false)
+        super.onPause()
     }
 }
 
@@ -153,10 +161,11 @@ private fun IceCreamRootApp(viewModel: MainViewModel) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val accounts by viewModel.accounts.collectAsStateWithLifecycle()
     val vaultEntries by viewModel.vaultEntries.collectAsStateWithLifecycle()
+    val cloudVaultEntries by viewModel.cloudVaultEntries.collectAsStateWithLifecycle()
     val workerSnapshots by viewModel.workerSnapshots.collectAsStateWithLifecycle()
-    val keyRequests by viewModel.keyRequests.collectAsStateWithLifecycle()
     val syncStatusText by viewModel.syncStatusText.collectAsStateWithLifecycle()
     val isWatchdogRunning by viewModel.isWatchdogRunning.collectAsStateWithLifecycle()
+    val isOpenOnlyRunning by viewModel.isOpenOnlyRunning.collectAsStateWithLifecycle()
     val isServerRunning by viewModel.isServerRunning.collectAsStateWithLifecycle()
     val isRooted by viewModel.isRooted.collectAsStateWithLifecycle()
     val isLaunchingAll by viewModel.isLaunchingAll.collectAsStateWithLifecycle()
@@ -165,12 +174,22 @@ private fun IceCreamRootApp(viewModel: MainViewModel) {
     val activeCheckLabel by viewModel.activeCheckLabel.collectAsStateWithLifecycle()
     val activeCheckTimeMs by viewModel.activeCheckTimeMs.collectAsStateWithLifecycle()
     val isOverlayShowing by viewModel.isOverlayShowing.collectAsStateWithLifecycle()
+    val systemStats by viewModel.systemStats.collectAsStateWithLifecycle()
+    val cloneMetrics by viewModel.cloneMetrics.collectAsStateWithLifecycle()
+    val manuallyStoppedPackages by viewModel.manuallyStoppedPackages.collectAsStateWithLifecycle()
+    val screenThumbnails by viewModel.screenThumbnails.collectAsStateWithLifecycle()
+    val thumbnailTimestamps by viewModel.thumbnailTimestamps.collectAsStateWithLifecycle()
+    val virtualDisplayIds by viewModel.virtualDisplayIds.collectAsStateWithLifecycle()
+    val virtualDisplayStatus by viewModel.virtualDisplayStatus.collectAsStateWithLifecycle()
+    val isPreviewPaused by viewModel.isPreviewPaused.collectAsStateWithLifecycle()
     val nowMs by viewModel.nowMs.collectAsStateWithLifecycle()
     val autoexecFolders by viewModel.autoexecFolders.collectAsStateWithLifecycle()
     val hasAllFilesAccess by viewModel.hasAllFilesAccess.collectAsStateWithLifecycle()
     val hasOverlayPermission by viewModel.hasOverlayPermission.collectAsStateWithLifecycle()
     val hasNotificationPermission by viewModel.hasNotificationPermission.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
+    val isInstallingApk by viewModel.isInstallingApk.collectAsStateWithLifecycle()
+    val apkInstallProgress by viewModel.apkInstallProgress.collectAsStateWithLifecycle()
 
     val isMasterMode = settings.deviceMode == DeviceMode.MASTER
     var permissionDialogDismissed by rememberSaveable { mutableStateOf(false) }
@@ -189,7 +208,7 @@ private fun IceCreamRootApp(viewModel: MainViewModel) {
 
     val runStartAndMinimize: (List<String>?) -> Unit = { selected ->
         val started = viewModel.startAndLaunchAll(selected)
-        if (started) {
+        if (started && !viewModel.settings.value.useVirtualDisplays) {
             (context as? Activity)?.moveTaskToBack(true)
         }
     }
@@ -274,6 +293,13 @@ private fun IceCreamRootApp(viewModel: MainViewModel) {
         }
     }
 
+    val handleToggleOpenAllNoRejoin: () -> Unit = {
+        val opened = viewModel.toggleOpenAllNoRejoin()
+        if (opened && !viewModel.settings.value.useVirtualDisplays) {
+            (context as? Activity)?.moveTaskToBack(true)
+        }
+    }
+
     val masterNavItems = listOf(
         SundaeNavItem(
             label = MasterTab.DASHBOARD.label,
@@ -346,7 +372,6 @@ private fun IceCreamRootApp(viewModel: MainViewModel) {
                             settings = settings,
                             workers = workerSnapshots,
                             vaultEntries = vaultEntries,
-                            keyRequests = keyRequests,
                             syncStatusText = syncStatusText,
                             nowMs = nowMs,
                             isBusy = isBusy,
@@ -360,10 +385,6 @@ private fun IceCreamRootApp(viewModel: MainViewModel) {
                             onRemoteStopAll = viewModel::remoteStopAll,
                             onDeleteWorker = viewModel::removeWorkerSnapshot,
                             onFulfillWorkerRequest = viewModel::fulfillWorkerRequest,
-                            onSendKeyReply = viewModel::sendKeyReply,
-                            onCopyKeyLink = viewModel::copyKeyLinkToClipboard,
-                            onKeyLinkOpenError = viewModel::showNoticeMessage,
-                            onDismissKeyRequest = viewModel::dismissKeyRequest,
                             onAutoSendChange = viewModel::setAutoSendOnRequest,
                             onGoToSettings = { masterTab = MasterTab.SETTINGS },
                             onGoToVault = { masterTab = MasterTab.VAULT }
@@ -406,8 +427,17 @@ private fun IceCreamRootApp(viewModel: MainViewModel) {
                         WorkerTab.REJOIN -> RejoinMonitorScreen(
                             accounts = accounts,
                             runtimeStates = runtimeStates,
+                            systemStats = systemStats,
+                            cloneMetrics = cloneMetrics,
+                            manuallyStoppedPackages = manuallyStoppedPackages,
+                            screenThumbnails = screenThumbnails,
+                            thumbnailTimestamps = thumbnailTimestamps,
+                            virtualDisplayIds = virtualDisplayIds,
+                            virtualDisplayStatus = virtualDisplayStatus,
+                            isPreviewPaused = isPreviewPaused,
                             settings = settings,
                             isWatchdogRunning = isWatchdogRunning,
+                            isOpenOnlyRunning = isOpenOnlyRunning,
                             isServerRunning = isServerRunning,
                             isRooted = isRooted,
                             isLaunchingAll = isLaunchingAll,
@@ -417,13 +447,32 @@ private fun IceCreamRootApp(viewModel: MainViewModel) {
                             logs = logs,
                             nowMs = nowMs,
                             onToggleWatchdog = handleToggleWatchdog,
+                            onToggleOpenAllNoRejoin = handleToggleOpenAllNoRejoin,
+                            onToggleVirtualDisplays = viewModel::setUseVirtualDisplays,
+                            onTogglePreviewPaused = viewModel::togglePreviewPaused,
+                            onCycleVirtualResolution = viewModel::cycleVirtualDisplayResolution,
                             onRejoinSingle = viewModel::rejoinSingle,
-                            onSendKeyLink = viewModel::sendKeyLinkFromClipboard,
-                            onCopyKeyLink = viewModel::copyWorkerKeyLink,
+                            onStopSingle = viewModel::stopSingle,
                             onTileWindows = viewModel::tileAllWindowsNow,
-                            onRefreshRoot = viewModel::refreshRootStatus,
+                            onRefreshRoot = {
+                                viewModel.refreshRootStatus()
+                                viewModel.refreshSessionStatsNow()
+                            },
+                            onCaptureThumbnails = viewModel::captureThumbnailsNow,
+                            onAutoScanAddClones = { viewModel.scanRobloxClones(autoTriggered = false) },
+                            isInstallingApk = isInstallingApk,
+                            apkInstallProgress = apkInstallProgress,
+                            onInstallApkUris = viewModel::installApksFromUris,
+                            onInstallApkUrl = viewModel::downloadAndInstallApkFromUrl,
+                            onFetchVirtualFrame = { pkg -> viewModel.fetchVirtualFrame(pkg, quality = 72) },
+                            onSendVirtualTap = viewModel::sendVirtualTap,
+                            onSendVirtualSwipe = viewModel::sendVirtualSwipe,
+                            onSendVirtualKey = viewModel::sendVirtualKey,
+                            onSendVirtualText = viewModel::sendVirtualText,
+                            onBringCloneToMainScreen = viewModel::bringCloneToMainScreen,
                             onClearLogs = viewModel::clearLogs,
                             onGoToAccounts = { workerTab = WorkerTab.ACCOUNTS },
+                            onGoToSettings = { workerTab = WorkerTab.SETTINGS },
                             modeSwitcher = modeSwitcherPill
                         )
 
@@ -446,6 +495,7 @@ private fun IceCreamRootApp(viewModel: MainViewModel) {
                             onDisplayDpiChange = viewModel::updateDisplayDpi,
                             onResetDisplaySize = viewModel::resetDisplaySizeNow,
                             onAutoTileWindowsChange = viewModel::updateAutoTileWindows,
+                            onVirtualDisplayResolutionChange = viewModel::updateVirtualDisplayResolution,
                             onAutoLowGraphicsChange = viewModel::updateAutoLowGraphics,
                             onAutoMuteAudioChange = viewModel::updateAutoMuteAudio,
                             onCustomScriptChange = viewModel::updateCustomUserScript,
@@ -479,9 +529,15 @@ private fun IceCreamRootApp(viewModel: MainViewModel) {
 
                         WorkerTab.ACCOUNTS -> AccountsScreen(
                             accounts = accounts,
-                            vaultEntries = vaultEntries,
-                            isSyncConfigured = settings.isSyncConfigured,
-                            hasFreeWorkerSlot = workerSnapshots.any { it.freeSlots > 0 },
+                            vaultEntries = cloudVaultEntries,
+                            isSyncConfigured = false,
+                            hasFreeWorkerSlot = accounts.any { acc ->
+                                val st = runtimeStates[acc.packageName]?.status
+                                acc.enabled &&
+                                    acc.activeVaultEntryId.isBlank() &&
+                                    st != CloneStatus.IN_GAME &&
+                                    st != CloneStatus.WAITING
+                            },
                             copyFormat = settings.copyFormat,
                             isBusy = isBusy,
                             onScanClones = { viewModel.scanRobloxClones(autoTriggered = false) },
@@ -497,14 +553,15 @@ private fun IceCreamRootApp(viewModel: MainViewModel) {
                             onClearSavedCookie = viewModel::clearSavedCookie,
                             onCopySingleCookie = viewModel::copySingleCookie,
                             onRemoveAccount = viewModel::removeAccount,
-                            onAddVaultBulk = viewModel::addVaultBulk,
-                            onCopyVaultCategoryAll = viewModel::copyVaultCategoryAll,
+                            onAddVaultBulk = viewModel::addCloudVaultBulk,
+                            onCopyVaultCategoryAll = viewModel::copyCloudVaultCategoryAll,
                             onCopyVaultIdPass = viewModel::copyVaultIdPass,
-                            onMoveVaultCategory = viewModel::moveVaultCategory,
-                            onDeleteVaultEntry = viewModel::deleteVaultEntry,
-                            onDeployVaultEntry = { entry -> viewModel.deployEntryToFreeSlot(entry, null) },
-                            onRemoteLogoutVaultEntry = viewModel::remoteLogoutVaultEntry,
-                            onSyncVaultNow = viewModel::syncMasterNow,
+                            onMoveVaultCategory = viewModel::moveCloudVaultCategory,
+                            onDeleteVaultEntry = viewModel::deleteCloudVaultEntry,
+                            onClearVaultCategory = viewModel::clearCloudVaultCategory,
+                            onDeployVaultEntry = viewModel::deployCloudVaultEntryLocally,
+                            onRemoteLogoutVaultEntry = viewModel::logoutCloudVaultEntryLocally,
+                            onSyncVaultNow = {},
                             modeSwitcher = modeSwitcherPill
                         )
                     }

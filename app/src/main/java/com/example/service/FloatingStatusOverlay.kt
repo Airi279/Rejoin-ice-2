@@ -159,7 +159,11 @@ class FloatingStatusOverlay(
                     setStroke(dp(1), Color.parseColor("#C68B59")) // Caramel waffle border
                 }
                 elevation = dp(10).toFloat()
-                minimumWidth = dp(220)
+                minimumWidth = dp(268)
+                layoutParams = LinearLayout.LayoutParams(
+                    dp(268),
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
             }
 
             // Header bar: -----------------------x
@@ -204,13 +208,16 @@ class FloatingStatusOverlay(
             // Scrollable list of all account status rows
             val scrollView = ScrollView(context).apply {
                 layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 )
             }
             val listLayout = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                minimumWidth = dp(210)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
             }
             scrollView.addView(listLayout)
             container.addView(scrollView)
@@ -339,6 +346,10 @@ class FloatingStatusOverlay(
                     val rowLayout = LinearLayout(context).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        )
                         setPadding(dp(2), dp(2), dp(2), if (index < rows.lastIndex) dp(3) else 0)
                     }
                     val dotBg = GradientDrawable().apply {
@@ -357,11 +368,12 @@ class FloatingStatusOverlay(
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, sp(11.5f))
                         typeface = Typeface.MONOSPACE
                         maxLines = 1
+                        isSingleLine = true
                         ellipsize = TextUtils.TruncateAt.END
-                        maxWidth = dp(145)
                         layoutParams = LinearLayout.LayoutParams(
+                            0,
                             LinearLayout.LayoutParams.WRAP_CONTENT,
-                            LinearLayout.LayoutParams.WRAP_CONTENT
+                            1f
                         ).apply {
                             marginEnd = dp(8)
                         }
@@ -370,6 +382,13 @@ class FloatingStatusOverlay(
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, sp(11.5f))
                         typeface = Typeface.MONOSPACE
                         maxLines = 1
+                        isSingleLine = true
+                        ellipsize = null
+                        gravity = Gravity.END
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        )
                     }
                     rowLayout.addView(dotView)
                     rowLayout.addView(nameTv)
@@ -384,7 +403,6 @@ class FloatingStatusOverlay(
                 val dotColorHex = when (row.status) {
                     CloneStatus.IN_GAME -> "#4ADE80"
                     CloneStatus.WAITING -> "#FACC15"
-                    CloneStatus.KEY_REQUIRED -> "#FACC15"
                     CloneStatus.NEED_VERIFY -> "#FB7185"
                     CloneStatus.DISCONNECTED -> "#FB7185"
                 }
@@ -393,8 +411,7 @@ class FloatingStatusOverlay(
 
                 val shouldPulse = !disablePulseAnimations &&
                     (row.status == CloneStatus.IN_GAME ||
-                        row.status == CloneStatus.WAITING ||
-                        row.status == CloneStatus.KEY_REQUIRED)
+                        row.status == CloneStatus.WAITING)
                 if (shouldPulse && !holder.pulsing) {
                     val anim = ObjectAnimator.ofFloat(holder.dotView, "alpha", 1f, 0.3f).apply {
                         duration = 900L
@@ -421,7 +438,6 @@ class FloatingStatusOverlay(
                 val statusText = when (row.status) {
                     CloneStatus.IN_GAME -> "${row.elapsedSec}s"
                     CloneStatus.WAITING -> "open ${row.elapsedSec}s"
-                    CloneStatus.KEY_REQUIRED -> "key ${row.elapsedSec}s"
                     CloneStatus.NEED_VERIFY -> "verify ${row.elapsedSec}s"
                     CloneStatus.DISCONNECTED -> "offline ${row.elapsedSec}s"
                 }
@@ -430,6 +446,8 @@ class FloatingStatusOverlay(
                 }
                 holder.timeTv.setTextColor(dotColor)
             }
+            container.requestLayout()
+            rootView?.requestLayout()
         }
     }
 

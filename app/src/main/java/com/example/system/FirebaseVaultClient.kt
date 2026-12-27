@@ -1,7 +1,5 @@
 package com.example.system
 
-import com.example.data.KeyReply
-import com.example.data.KeyRequest
 import com.example.data.RemoteCloudConfig
 import com.example.data.RemoteCommand
 import com.example.data.VaultAccountEntry
@@ -19,7 +17,6 @@ import java.net.URI
 import java.net.URL
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
-import java.security.MessageDigest
 
 /**
  * Lightweight Firebase Realtime Database REST client synced strictly under:
@@ -411,10 +408,10 @@ object FirebaseVaultClient {
                 ultraLowMode = legacyUltra,
                 optDisable3dRender = obj.optBoolean("optDisable3dRender", optDefault),
                 optFpsCapEnabled = obj.optBoolean("optFpsCapEnabled", optDefault),
-                optFpsCapValue = obj.optInt("optFpsCapValue", 5).coerceIn(1, 240),
+                optFpsCapValue = obj.optInt("optFpsCapValue", 15).coerceIn(1, 240),
                 optPotatoMode = obj.optBoolean("optPotatoMode", optDefault),
                 optPeriodicGc = obj.optBoolean("optPeriodicGc", optDefault),
-                optClearCache = obj.optBoolean("optClearCache", optDefault),
+                optClearCache = obj.optBoolean("optClearCache", false),
                 optDisableAnimations = obj.optBoolean("optDisableAnimations", optDefault),
                 optScaleDisplay = obj.optBoolean("optScaleDisplay", false),
                 optDisplayDpi = obj.optInt("optDisplayDpi", 400).coerceIn(240, 1000),
@@ -513,176 +510,7 @@ object FirebaseVaultClient {
     }
 
     /**
-     * Delta Key Relay:
-     * - Worker pushes KeyRequest under /vault/{passcode}/keyRequests/{requestId}.json
-     * - Master replies with transient KeyReply under /vault/{passcode}/keyReplies/{safeDev}/{safePkg}.json
-     * - Worker writes delta_key via Root and deletes both transient nodes immediately.
-     */
-    fun buildKeyRequestId(deviceId: String, packageName: String): String {
-        val safeDev = sanitizeKey(deviceId).take(20)
-        val safePkg = sanitizeKey(packageName).take(20)
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest("${deviceId.trim()}|${packageName.trim()}".toByteArray(StandardCharsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
-            .take(12)
-        return "${safeDev}_${safePkg}_$digest"
-    }
-
-    suspend fun pushKeyRequest(
-        baseUrl: String,
-        passcode: String,
-        keyRequest: KeyRequest
-    ): Result<Unit> = withContext(Dispatchers.IO) {
-        val reqId = sanitizeKey(keyRequest.id.ifBlank { buildKeyRequestId(keyRequest.deviceId, keyRequest.packageName) })
-        val url = buildEndpoint(baseUrl, passcode, "keyRequests/$reqId")
-            ?: return@withContext Result.failure(IllegalArgumentException("ยังไม่ได้ตั้งค่าการซิงก์ Firebase"))
-        runCatching {
-            val payload = JSONObject()
-                .put("id", reqId)
-                .put("deviceId", keyRequest.deviceId)
-                .put("deviceName", keyRequest.deviceName)
-                .put("packageName", keyRequest.packageName)
-                .put("displayLabel", keyRequest.displayLabel)
-                .put("keyLink", keyRequest.keyLink.trim().take(2048))
-                .put("keyFilePath", keyRequest.keyFilePath.trim().take(512))
-                .put("keyStatus", keyRequest.keyStatus)
-                .put("updatedAtMs", keyRequest.updatedAtMs)
-            request("PUT", url, payload.toString())
-            Unit
-        }
-    }
-
-    suspend fun fetchKeyRequests(
-        baseUrl: String,
-        passcode: String
-    ): Result<List<KeyRequest>> = withContext(Dispatchers.IO) {
-        val url = buildEndpoint(baseUrl, passcode, "keyRequests")
-            ?: return@withContext Result.failure(IllegalArgumentException("ยังไม่ได้ตั้งค่าการซิงก์ Firebase"))
-        runCatching {
-            val body = request("GET", url, null)
-            if (body.isBlank() || body == "null") return@runCatching emptyList()
-            val root = JSONObject(body)
-            val result = mutableListOf<KeyRequest>()
-            val keys = root.keys()
-            while (keys.hasNext()) {
-                val key = keys.next()
-                val obj = root.optJSONObject(key) ?: continue
-                val pkg = obj.optString("packageName", "").trim()
-                if (pkg.isEmpty()) continue
-                result.add(
-                    KeyRequest(
-                        id = obj.optString("id", key).ifBlank { key },
-                        deviceId = obj.optString("deviceId", ""),
-                        deviceName = obj.optString("deviceName", ""),
-                        packageName = pkg,
-                        displayLabel = obj.optString("displayLabel", pkg),
-                        keyLink = obj.optString("keyLink", ""),
-                        keyFilePath = obj.optString("keyFilePath", ""),
-                        keyStatus = obj.optString("keyStatus", KeyRequest.STATUS_NEED_KEY),
-                        updatedAtMs = obj.optLong("updatedAtMs", 0L)
-                    )
-                )
-            }
-            result.sortedByDescending { it.updatedAtMs }
-        }
-    }
-
-    suspend fun deleteKeyRequest(
-        baseUrl: String,
-        passcode: String,
-        requestId: String
-    ): Result<Unit> = withContext(Dispatchers.IO) {
-        val safeReqId = sanitizeKey(requestId)
-        val url = buildEndpoint(baseUrl, passcode, "keyRequests/$safeReqId")
-            ?: return@withContext Result.failure(IllegalArgumentException("ยังไม่ได้ตั้งค่าการซิงก์ Firebase"))
-        runCatching {
-            request("DELETE", url, null)
-            Unit
-        }
-    }
-
-    suspend fun pushKeyReply(
-        baseUrl: String,
-        passcode: String,
-        reply: KeyReply
-    ): Result<Unit> = withContext(Dispatchers.IO) {
-        val safeDev = sanitizeKey(reply.deviceId)
-        val safePkg = sanitizeKey(reply.packageName)
-        val url = buildEndpoint(baseUrl, passcode, "keyReplies/$safeDev/$safePkg")
-            ?: return@withContext Result.failure(IllegalArgumentException("ยังไม่ได้ตั้งค่าการซิงก์ Firebase"))
-        runCatching {
-            val safeTargetPath = reply.targetPath.trim().take(512).let { p ->
-                if (p.contains("..") || p.contains('\n') || p.contains('\r')) "" else p
-            }
-            val encKey = CryptoVault.encryptForRoom(reply.keyValue.trim(), passcode)
-            val payload = JSONObject()
-                .put("deviceId", reply.deviceId)
-                .put("packageName", reply.packageName)
-                .put("keyValue", encKey)
-                .put("targetPath", safeTargetPath)
-                .put("createdAtMs", reply.createdAtMs)
-            request("PUT", url, payload.toString())
-            Unit
-        }
-    }
-
-    suspend fun fetchKeyRepliesForDevice(
-        baseUrl: String,
-        passcode: String,
-        deviceId: String
-    ): Result<List<KeyReply>> = withContext(Dispatchers.IO) {
-        val safeDev = sanitizeKey(deviceId)
-        val url = buildEndpoint(baseUrl, passcode, "keyReplies/$safeDev")
-            ?: return@withContext Result.failure(IllegalArgumentException("ยังไม่ได้ตั้งค่าการซิงก์ Firebase"))
-        runCatching {
-            val body = request("GET", url, null)
-            if (body.isBlank() || body == "null") return@runCatching emptyList()
-            val root = JSONObject(body)
-            val result = mutableListOf<KeyReply>()
-            val keys = root.keys()
-            while (keys.hasNext()) {
-                val key = keys.next()
-                val obj = root.optJSONObject(key) ?: continue
-                val pkg = obj.optString("packageName", "").trim()
-                val rawKeyVal = obj.optString("keyValue", "").trim()
-                if (pkg.isEmpty() || rawKeyVal.isEmpty()) continue
-                val keyVal = CryptoVault.decryptForRoom(rawKeyVal, passcode).trim()
-                if (keyVal.isEmpty()) continue
-                val safeTargetPath = obj.optString("targetPath", "").trim().take(512).let { p ->
-                    if (p.contains("..") || p.contains('\n') || p.contains('\r')) "" else p
-                }
-                result.add(
-                    KeyReply(
-                        deviceId = obj.optString("deviceId", deviceId),
-                        packageName = pkg,
-                        keyValue = keyVal,
-                        targetPath = safeTargetPath,
-                        createdAtMs = obj.optLong("createdAtMs", 0L)
-                    )
-                )
-            }
-            result.sortedBy { it.createdAtMs }
-        }
-    }
-
-    suspend fun deleteKeyReply(
-        baseUrl: String,
-        passcode: String,
-        deviceId: String,
-        packageName: String
-    ): Result<Unit> = withContext(Dispatchers.IO) {
-        val safeDev = sanitizeKey(deviceId)
-        val safePkg = sanitizeKey(packageName)
-        val url = buildEndpoint(baseUrl, passcode, "keyReplies/$safeDev/$safePkg")
-            ?: return@withContext Result.failure(IllegalArgumentException("ยังไม่ได้ตั้งค่าการซิงก์ Firebase"))
-        runCatching {
-            request("DELETE", url, null)
-            Unit
-        }
-    }
-
-    /**
-     * Removes expired transient nodes (`keyRequests`, `keyReplies`, `deliveries`) older than
+     * Removes expired transient nodes (`deliveries`) older than
      * [maxAgeMs] so stale secrets never accumulate on Firebase if a device goes offline.
      */
     suspend fun cleanupStaleNodes(
@@ -697,48 +525,7 @@ object FirebaseVaultClient {
             val cutoff = System.currentTimeMillis() - maxAgeMs
             var deleted = 0
 
-            // 1. Stale keyRequests
-            buildEndpoint(baseUrl, passcode, "keyRequests")?.let { url ->
-                val body = request("GET", url, null)
-                if (body.isNotBlank() && body != "null") {
-                    val root = JSONObject(body)
-                    val keys = root.keys()
-                    while (keys.hasNext()) {
-                        val k = keys.next()
-                        val ts = root.optJSONObject(k)?.optLong("updatedAtMs", 0L) ?: 0L
-                        if (ts in 1 until cutoff) {
-                            deleteKeyRequest(baseUrl, passcode, k)
-                            deleted++
-                        }
-                    }
-                }
-            }
-
-            // 2. Stale keyReplies/{devId}/{pkg}
-            buildEndpoint(baseUrl, passcode, "keyReplies")?.let { url ->
-                val body = request("GET", url, null)
-                if (body.isNotBlank() && body != "null") {
-                    val root = JSONObject(body)
-                    val devKeys = root.keys()
-                    while (devKeys.hasNext()) {
-                        val dev = devKeys.next()
-                        val pkgMap = root.optJSONObject(dev) ?: continue
-                        val pkgKeys = pkgMap.keys()
-                        while (pkgKeys.hasNext()) {
-                            val pkgKey = pkgKeys.next()
-                            val ts = pkgMap.optJSONObject(pkgKey)?.optLong("createdAtMs", 0L) ?: 0L
-                            if (ts in 1 until cutoff) {
-                                buildEndpoint(baseUrl, passcode, "keyReplies/${sanitizeKey(dev)}/${sanitizeKey(pkgKey)}")?.let { delUrl ->
-                                    request("DELETE", delUrl, null)
-                                    deleted++
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 3. Stale deliveries/{devId}/{entryId}
+            // Stale deliveries/{devId}/{entryId}
             buildEndpoint(baseUrl, passcode, "deliveries")?.let { url ->
                 val body = request("GET", url, null)
                 if (body.isNotBlank() && body != "null") {

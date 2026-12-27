@@ -65,6 +65,9 @@ interface VaultCookieViewProps {
   onMoveCategory: (id: string, target: VaultCategory) => void;
   onDelete: (id: string) => void;
   onToast: (msg: string) => void;
+  headerTitle?: string;
+  subtitleOverride?: string;
+  showSyncButton?: boolean;
 }
 
 /**
@@ -80,6 +83,9 @@ export function VaultCookieView({
   onMoveCategory,
   onDelete,
   onToast,
+  headerTitle = 'เพิ่มคุกกี้ไอดี',
+  subtitleOverride,
+  showSyncButton = true,
 }: VaultCookieViewProps) {
   const [selectedCategory, setSelectedCategory] = useState<VaultCategory>('ready');
   const [showBulkInput, setShowBulkInput] = useState(false);
@@ -100,19 +106,20 @@ export function VaultCookieView({
           <Package className="w-[22px] h-[22px] text-[#E09145] shrink-0" />
           <div className="min-w-0 flex-1">
             <div className="text-[15px] font-bold text-[#FFF8E7] truncate">
-              เพิ่มคุกกี้ไอดี
+              {headerTitle}
             </div>
             <div
               className={`text-[11px] font-mono truncate ${
-                isSyncConfigured ? 'text-[#4ADE80]' : 'text-[#A68974]'
+                showSyncButton && isSyncConfigured ? 'text-[#4ADE80]' : 'text-[#A68974]'
               }`}
             >
-              {isSyncConfigured
-                ? `ทั้งหมด ${entries.length} ไอดี • ซิงก์กับห้องส่วนตัวแล้ว`
-                : `ทั้งหมด ${entries.length} ไอดี • เก็บในเครื่อง`}
+              {subtitleOverride ??
+                (isSyncConfigured
+                  ? `ทั้งหมด ${entries.length} ไอดี • ซิงก์กับห้องส่วนตัวแล้ว`
+                  : `ทั้งหมด ${entries.length} ไอดี • เก็บในเครื่อง`)}
             </div>
           </div>
-          {isSyncConfigured && (
+          {showSyncButton && isSyncConfigured && (
             <button
               type="button"
               onClick={() => onToast('ซิงก์คลังคุกกี้แล้ว')}

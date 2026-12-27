@@ -5,19 +5,28 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeft,
+  ClipboardPaste,
   Cloud,
   CloudUpload,
   Code2,
   Copy,
   Delete,
-  ExternalLink,
+  Download,
+  Eye,
   FolderCog,
-  KeyRound,
+  FolderOpen,
+  Keyboard,
   Layers,
   LayoutGrid,
   LogOut,
+  Maximize2,
+  Monitor,
+  MoreVertical,
   Package,
+  Pause,
   Play,
+  Plus,
   Radar,
   Radio,
   RefreshCw,
@@ -63,11 +72,6 @@ const STATUS_META: Record<
 > = {
   IN_GAME: { label: 'In game', color: '#4ADE80', bg: '#173624' },
   WAITING: { label: 'Launching / Waiting', color: '#FACC15', bg: '#3D310E' },
-  KEY_REQUIRED: {
-    label: 'ติดคีย์ตัวรัน (รอใส่คีย์)',
-    color: '#FACC15',
-    bg: '#3D310E',
-  },
   NEED_VERIFY: { label: 'ติดยืนยันตัวตน', color: '#FB7185', bg: '#401A21' },
   DISCONNECTED: { label: 'Disconnected', color: '#FB7185', bg: '#401A21' },
 };
@@ -188,6 +192,7 @@ export default function App() {
   const [accountsSection, setAccountsSection] = useState<'clones' | 'cookie' | 'vault'>('clones');
 
   const [isWatchdogRunning, setIsWatchdogRunning] = useState(true);
+  const [isOpenOnlyRunning, setIsOpenOnlyRunning] = useState(false);
   const [isServerRunning, setIsServerRunning] = useState(true);
   const [isRooted, setIsRooted] = useState(true);
   const [checkMethod, setCheckMethod] = useState<CheckMethod>('hybrid');
@@ -198,13 +203,13 @@ export default function App() {
   const [ultraLowMode, setUltraLowMode] = useState(true);
   const [optDisable3d, setOptDisable3d] = useState(true);
   const [optFpsCapEnabled, setOptFpsCapEnabled] = useState(true);
-  const [optFpsCapValue, setOptFpsCapValue] = useState(5);
-  const [fpsCapDraft, setFpsCapDraft] = useState('5');
+  const [optFpsCapValue, setOptFpsCapValue] = useState(15);
+  const [fpsCapDraft, setFpsCapDraft] = useState('15');
   const [optPotatoMode, setOptPotatoMode] = useState(true);
   const [optPeriodicGc, setOptPeriodicGc] = useState(true);
   const [optStripTextures, setOptStripTextures] = useState(true);
   const [optStripWorld, setOptStripWorld] = useState(true);
-  const [optClearCache, setOptClearCache] = useState(true);
+  const [optClearCache, setOptClearCache] = useState(false);
   const [optDisableAnimations, setOptDisableAnimations] = useState(true);
   const [optScaleDisplay, setOptScaleDisplay] = useState(false);
   const [optDisplayDpi, setOptDisplayDpi] = useState(400);
@@ -233,6 +238,7 @@ export default function App() {
 
   const [clones, setClones] = useState<PreviewClone[]>(INITIAL_CLONES);
   const [vaultEntries, setVaultEntries] = useState<PreviewVaultItem[]>(INITIAL_VAULT);
+  const [cloudVaultEntries, setCloudVaultEntries] = useState<PreviewVaultItem[]>([]);
   const [logs, setLogs] = useState<PreviewLog[]>([
     {
       id: 3,
@@ -258,28 +264,6 @@ export default function App() {
   const [pendingLogoutAll, setPendingLogoutAll] = useState<'all' | 'worker' | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [activeClock, setActiveClock] = useState(formatTimeNow());
-  const [keyRequests, setKeyRequests] = useState<
-    Array<{
-      id: string;
-      deviceName: string;
-      packageName: string;
-      displayLabel: string;
-      keyFilePath: string;
-      keyLink: string;
-      keyStatus: 'NEED_KEY' | 'LINK_READY' | 'KEY_SENT';
-    }>
-  >([
-    {
-      id: 'cloud1_com_roblox_clien2',
-      deviceName: 'Cloud-01',
-      packageName: 'com.roblox.clien2',
-      displayLabel: 'WaffleKey02',
-      keyFilePath: 'gloop/external/Internals/Cache/license',
-      keyLink: 'https://auth.platoboost.com/demo-key-link',
-      keyStatus: 'LINK_READY',
-    },
-  ]);
-  const [keyDrafts, setKeyDrafts] = useState<Record<string, string>>({});
 
   useEffect(() => {
     if (!isWatchdogRunning) return;
@@ -307,41 +291,6 @@ export default function App() {
     window.setTimeout(() => setToast(null), 2600);
   };
 
-  const copyText = async (text: string, successMsg: string) => {
-    const clean = text.trim();
-    if (!clean) {
-      showToast('ยังไม่มีลิงก์รับคีย์ให้คัดลอก');
-      return;
-    }
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(clean);
-        showToast(successMsg);
-        return;
-      }
-    } catch {
-      // Fallback below for sandboxed iframe environments
-    }
-    try {
-      const textarea = document.createElement('textarea');
-      textarea.value = clean;
-      textarea.style.position = 'fixed';
-      textarea.style.opacity = '0';
-      document.body.appendChild(textarea);
-      textarea.focus();
-      textarea.select();
-      const ok = document.execCommand('copy');
-      document.body.removeChild(textarea);
-      if (ok) {
-        showToast(successMsg);
-        return;
-      }
-    } catch {
-      // Ignored
-    }
-    showToast('คัดลอกอัตโนมัติไม่สำเร็จ — กรุณากดค้างที่ลิงก์เพื่อคัดลอก');
-  };
-
   const addLog = (source: string, message: string, isError = false) => {
     setLogs((prev) => [
       { id: Date.now() + Math.random(), time: formatTimeNow(), source, message, isError },
@@ -351,9 +300,7 @@ export default function App() {
 
   const enabledClones = clones.filter((c) => c.enabled);
   const inGameCount = enabledClones.filter((c) => c.status === 'IN_GAME').length;
-  const waitingCount = enabledClones.filter(
-    (c) => c.status === 'WAITING' || c.status === 'KEY_REQUIRED'
-  ).length;
+  const waitingCount = enabledClones.filter((c) => c.status === 'WAITING').length;
   const disconnectedCount = enabledClones.filter(
     (c) => c.status === 'DISCONNECTED' || c.status === 'NEED_VERIFY'
   ).length;
@@ -374,6 +321,7 @@ export default function App() {
   const handleToggleWatchdog = () => {
     if (isWatchdogRunning) {
       setIsWatchdogRunning(false);
+      setIsOpenOnlyRunning(false);
       setIsServerRunning(false);
       setShowOverlayBar(false);
       addLog('WATCHDOG', 'หยุดระบบเฝ้าดู Ice Cream แล้ว');
@@ -387,12 +335,45 @@ export default function App() {
     setShowStartPicker(true);
   };
 
+  const handleToggleOpenAllNoRejoin = () => {
+    if (isOpenOnlyRunning) {
+      setIsOpenOnlyRunning(false);
+      setIsWatchdogRunning(false);
+      setIsServerRunning(false);
+      setShowOverlayBar(false);
+      setClones((prev) =>
+        prev.map((c) =>
+          c.enabled ? { ...c, status: 'DISCONNECTED', lastSignalSec: null } : c
+        )
+      );
+      addLog('SYSTEM', 'สั่งปิดทุกจอแล้ว');
+      showToast('สั่งปิดทุกจอแล้ว');
+      return;
+    }
+    if (enabledClones.length === 0) {
+      showToast('ยังไม่มีตัวโคลนที่เปิดใช้งาน');
+      return;
+    }
+    setIsWatchdogRunning(false);
+    setIsOpenOnlyRunning(true);
+    setIsServerRunning(true);
+    if (enableOverlay) setShowOverlayBar(true);
+    setClones((prev) =>
+      prev.map((c) =>
+        c.enabled ? { ...c, status: 'WAITING', lastSignalSec: 0 } : c
+      )
+    );
+    addLog('SYSTEM', `เปิดจออย่างเดียว ${enabledClones.length} จอ (ไม่รีจอยอัตโนมัติ)`);
+    showToast(`กำลังเปิด ${enabledClones.length} จอ (ไม่รีจอยอัตโนมัติ)...`);
+  };
+
   const handleConfirmStartSelected = () => {
     if (selectedStartPkgs.length === 0) {
       showToast('กรุณาเลือกอย่างน้อย 1 จอที่จะเปิด');
       return;
     }
     setShowStartPicker(false);
+    setIsOpenOnlyRunning(false);
     setIsWatchdogRunning(true);
     setIsServerRunning(true);
     if (enableOverlay) setShowOverlayBar(true);
@@ -403,6 +384,47 @@ export default function App() {
     } else {
       showToast(`เริ่มเปิดที่เลือกแล้ว ${selectedStartPkgs.length} จอ`);
     }
+  };
+
+  const [logsExpanded, setLogsExpanded] = useState(false);
+  const [useVirtualDisplays, setUseVirtualDisplays] = useState(true);
+  const [isPreviewPaused, setIsPreviewPaused] = useState(false);
+  const [vdResolution, setVdResolution] = useState<'match_tile' | '640x360' | '480x270' | '320x180'>('640x360');
+  const [showApkInstaller, setShowApkInstaller] = useState(false);
+  const [apkUrlInput, setApkUrlInput] = useState('');
+  const [apkStopAndRescan, setApkStopAndRescan] = useState(true);
+  const [apkUninstallFirst, setApkUninstallFirst] = useState(false);
+  const [apkStatusText, setApkStatusText] = useState<string | null>(null);
+  const [viewingPkg, setViewingPkg] = useState<string | null>(null);
+  const [viewerTap, setViewerTap] = useState<{ x: number; y: number } | null>(null);
+  const [viewerLastTapNorm, setViewerLastTapNorm] = useState<{ x: number; y: number } | null>(null);
+  const [viewerTextOpen, setViewerTextOpen] = useState(true);
+  const [viewerText, setViewerText] = useState('');
+  const [viewerSendStatus, setViewerSendStatus] = useState<string | null>(null);
+  const [viewerLastSentText, setViewerLastSentText] = useState<string | null>(null);
+  const [viewerPendingAutoPaste, setViewerPendingAutoPaste] = useState<string | null>(null);
+  const [viewerSyncAll, setViewerSyncAll] = useState(false);
+  const [viewerHideKeyboard, setViewerHideKeyboard] = useState(true);
+
+  const vdResolutionOptions = [
+    { key: 'match_tile', label: 'เท่าเรียงจอ', hint: 'พอดีช่อง' },
+    { key: '640x360', label: '640×360', hint: 'มาตรฐาน' },
+    { key: '480x270', label: '480×270', hint: 'ประหยัด' },
+    { key: '320x180', label: '320×180', hint: 'ต่ำสุด' },
+  ] as const;
+  const activeVdLabel =
+    vdResolutionOptions.find((o) => o.key === vdResolution)?.label ?? '640×360';
+
+  const handleStopOne = (pkg: string) => {
+    setClones((prev) =>
+      prev.map((c) =>
+        c.packageName === pkg
+          ? { ...c, status: 'DISCONNECTED', lastSignalSec: null, cpuPercent: 0, ramMb: 0 }
+          : c
+      )
+    );
+    addLog(pkg, 'สั่งหยุดจอนี้แล้ว (ไม่เปิดซ้ำจนกว่าจะกด Start/Rejoin)');
+    showToast(`หยุด ${pkg} แล้ว`);
   };
 
   const handleRejoinOne = (pkg: string) => {
@@ -436,6 +458,25 @@ export default function App() {
     showToast(`เพิ่ม ${added.length} ไอดีเข้าหมวด 'พร้อมใช้งาน' แล้ว`);
   };
 
+  const handleAddCloudVaultBulk = (raw: string) => {
+    const lines = raw
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (lines.length === 0) return;
+    const added: PreviewVaultItem[] = lines.map((line, i) => {
+      const name = line.includes(':') ? line.split(':')[0].trim() : `ID-${Date.now().toString().slice(-4)}${i}`;
+      return {
+        id: `cv_${Date.now()}_${i}`,
+        username: name || `Account_${i + 1}`,
+        category: 'ready',
+        placeId: defaultPlaceId || '2753915549',
+      };
+    });
+    setCloudVaultEntries((prev) => [...added, ...prev]);
+    showToast(`เพิ่ม ${added.length} ไอดีเข้าคลังเครื่องคลาวด์แล้ว (แยกจาก Master)`);
+  };
+
   const handleLogoutAll = (scopeLabel: string) => {
     const count = enabledClones.length;
     setClones((prev) =>
@@ -449,13 +490,6 @@ export default function App() {
     showToast(`ออกจากระบบทั้งหมด (${count} จอ) และย้ายกลับพร้อมใช้แล้ว`);
   };
 
-  const formatSignalText = (sec: number | null) => {
-    if (sec === null) return 'ยังไม่มีสัญญาณ';
-    if (sec < 60) return `${sec} วินาทีที่แล้ว`;
-    if (sec < 3600) return `${Math.floor(sec / 60)} นาทีที่แล้ว`;
-    return `${Math.floor(sec / 3600)} ชั่วโมงที่แล้ว`;
-  };
-
   const headerConfig =
     deviceMode === 'master'
       ? masterTab === 'dashboard'
@@ -464,7 +498,11 @@ export default function App() {
           ? { title: 'คลังคุกกี้', subtitle: 'จัดการ 4 หมวด • id:pass:cookie', display: false }
           : { title: 'ตั้งค่ารีโมต', subtitle: 'ซิงก์ห้องส่วนตัว • ส่งการตั้งค่าไปคลาวด์', display: false }
       : workerTab === 'rejoin'
-        ? { title: 'Ice Cream', subtitle: 'Cloud Worker • เฝ้าดูจอเครื่องนี้', display: true }
+        ? {
+            title: 'Ice Cream',
+            subtitle: `ทั้งหมด ${enabledClones.length} • ทำงาน ${inGameCount + waitingCount} • หยุด ${disconnectedCount}`,
+            display: false,
+          }
         : workerTab === 'settings'
           ? { title: 'ตั้งค่า & Autoexec', subtitle: 'Cloud Worker • เลขแมพ & สคริปต์', display: false }
           : { title: 'จัดการบัญชี', subtitle: 'Cloud Worker • แอปโคลน & คุกกี้', display: false };
@@ -489,347 +527,887 @@ export default function App() {
             useDisplayFont={headerConfig.display}
           />
 
-          {/* ==================== WORKER: REJOIN ==================== */}
+          {/* ==================== WORKER: REJOIN (SESSIONS GRID) ==================== */}
           {deviceMode === 'worker' && workerTab === 'rejoin' && (
-            <div className="px-4 space-y-2.5">
-              {/* Top Status Card */}
+            <div className="px-3 space-y-2.5">
+              {/* System Summary Banner */}
               <div className="pt-1.5">
                 <SundaeCard>
+                  <div className="space-y-1 font-mono text-[11px]">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <span className="text-[#D7C0AE]">
+                        ทั้งหมด <b className="text-[#FFF8E7]">{enabledClones.length}</b>
+                      </span>
+                      <span className="text-[#D7C0AE]">
+                        ทำงาน <b className="text-[#4ADE80]">{inGameCount + waitingCount}</b>
+                      </span>
+                      <span className="text-[#D7C0AE]">
+                        หยุด{' '}
+                        <b style={{ color: disconnectedCount > 0 ? '#FB7185' : '#D7C0AE' }}>
+                          {disconnectedCount}
+                        </b>
+                      </span>
+                      <span className="text-[#D7C0AE]">
+                        CPU <b className="text-[#E09145]">66.7%</b>
+                      </span>
+                      <span className="text-[#D7C0AE]">
+                        Cores <b className="text-[#A68974]">0-7</b>
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <span className="text-[#D7C0AE]">
+                        RAM <b className="text-[#E09145]">76.4%</b>
+                      </span>
+                      <span className="text-[#D7C0AE]">
+                        ว่าง <b className="text-[#FFF8E7]">965 MB</b>
+                      </span>
+                      <span className="text-[#D7C0AE]">
+                        อุณหภูมิ <b className="text-[#A68974]">34.0 °C</b>
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Server & Root chips + Refresh */}
                   <div className="flex items-center gap-2">
-                    {/* HTTP Server Chip */}
                     <div
-                      className="flex-1 min-w-0 rounded-[14px] px-2.5 py-2 flex items-center gap-2"
+                      className="flex-1 min-w-0 rounded-[10px] px-2 py-1.5 flex items-center gap-1.5"
                       style={{
                         backgroundColor: isServerRunning ? '#173624' : '#401A21',
-                        border: `1px solid ${
-                          isServerRunning ? 'rgba(74,222,128,0.45)' : 'rgba(251,113,133,0.45)'
-                        }`,
+                        border: `1px solid ${isServerRunning ? 'rgba(74,222,128,0.4)' : 'rgba(251,113,133,0.4)'}`,
                       }}
                     >
                       <Server
-                        className="w-[18px] h-[18px] shrink-0"
+                        className="w-3.5 h-3.5 shrink-0"
                         style={{ color: isServerRunning ? '#4ADE80' : '#FB7185' }}
                       />
-                      <div className="min-w-0">
-                        <div className="text-[10.5px] font-mono text-[#D7C0AE] truncate">
-                          HTTP Server :8080
-                        </div>
-                        <div
-                          className="text-[11px] font-bold truncate"
-                          style={{ color: isServerRunning ? '#4ADE80' : '#FB7185' }}
-                        >
-                          {isServerRunning ? 'เปิดทำงาน' : 'ปิดอยู่'}
-                        </div>
-                      </div>
+                      <span
+                        className="text-[11px] font-bold truncate"
+                        style={{ color: isServerRunning ? '#4ADE80' : '#FB7185' }}
+                      >
+                        {isServerRunning ? 'เปิดทำงาน' : 'ปิดอยู่'}
+                      </span>
                     </div>
-
-                    {/* Root Chip */}
                     <div
-                      className="flex-1 min-w-0 rounded-[14px] px-2.5 py-2 flex items-center gap-2"
+                      className="flex-1 min-w-0 rounded-[10px] px-2 py-1.5 flex items-center gap-1.5"
                       style={{
                         backgroundColor: isRooted ? '#173624' : '#3D310E',
-                        border: `1px solid ${
-                          isRooted ? 'rgba(74,222,128,0.45)' : 'rgba(250,204,21,0.45)'
-                        }`,
+                        border: `1px solid ${isRooted ? 'rgba(74,222,128,0.4)' : 'rgba(250,204,21,0.4)'}`,
                       }}
                     >
                       <ShieldCheck
-                        className="w-[18px] h-[18px] shrink-0"
+                        className="w-3.5 h-3.5 shrink-0"
                         style={{ color: isRooted ? '#4ADE80' : '#FACC15' }}
                       />
-                      <div className="min-w-0">
-                        <div className="text-[10.5px] font-mono text-[#D7C0AE] truncate">
-                          สิทธิ์ Root
-                        </div>
-                        <div
-                          className="text-[11px] font-bold truncate"
-                          style={{ color: isRooted ? '#4ADE80' : '#FACC15' }}
-                        >
-                          {isRooted ? 'Rooted' : 'Non-Root'}
-                        </div>
-                      </div>
+                      <span
+                        className="text-[11px] font-bold truncate"
+                        style={{ color: isRooted ? '#4ADE80' : '#FACC15' }}
+                      >
+                        {isRooted ? 'Rooted' : 'Non-Root'}
+                      </span>
                     </div>
-
                     <button
                       type="button"
                       onClick={() => {
                         setIsRooted(true);
-                        showToast('ตรวจสอบสิทธิ์ Root แล้ว: Rooted');
+                        showToast('อัปเดตสถานะ CPU / RAM / อุณหภูมิแล้ว');
                       }}
-                      className="w-9 h-9 rounded-full flex items-center justify-center text-[#E09145] hover:bg-[#362017] shrink-0 cursor-pointer"
-                      aria-label="รีเฟรชสถานะ Root"
+                      className="w-8 h-8 rounded-full flex items-center justify-center text-[#E09145] hover:bg-[#362017] shrink-0 cursor-pointer"
+                      aria-label="รีเฟรชสถานะ"
                     >
-                      <RefreshCw className="w-5 h-5" />
+                      <RefreshCw className="w-4 h-4" />
                     </button>
                   </div>
 
-                  {/* Active Watchdog Banner */}
                   {isWatchdogRunning && (
-                    <div className="rounded-[14px] bg-[#362017] border border-[#4ADE80]/35 px-3 py-2.5 flex items-center gap-2">
-                      <Wifi className="w-[18px] h-[18px] text-[#4ADE80] shrink-0" />
-                      <span className="text-[12px] text-[#FFF8E7] truncate flex-1">
+                    <div className="rounded-[10px] bg-[#160D09]/65 border border-[#4ADE80]/35 px-2.5 py-1.5 flex items-center gap-2">
+                      <Wifi className="w-3.5 h-3.5 text-[#4ADE80] shrink-0" />
+                      <span className="text-[11px] text-[#FFF8E7] truncate flex-1">
                         กำลังเฝ้าดูตัวโคลน ({checkMethod.toUpperCase()})...
                       </span>
-                      <span className="text-[11px] font-mono text-[#4ADE80] tabular-nums shrink-0">
+                      <span className="text-[10.5px] font-mono text-[#4ADE80] tabular-nums shrink-0">
                         {activeClock}
                       </span>
                     </div>
                   )}
-
-                  {/* Quick Count Pills with 8px colored dots */}
-                  <div className="grid grid-cols-3 gap-2">
-                    {[
-                      { count: inGameCount, label: 'In game', dot: '#4ADE80' },
-                      { count: waitingCount, label: 'Launching', dot: '#FACC15' },
-                      { count: disconnectedCount, label: 'Disconnected', dot: '#FB7185' },
-                    ].map((pill) => (
-                      <div
-                        key={pill.label}
-                        className="rounded-full bg-[#160D09]/55 border border-[#C68B59]/25 px-2 py-1.5 flex items-center justify-center gap-1.5 min-w-0"
-                      >
-                        <span
-                          className="w-2 h-2 rounded-full shrink-0"
-                          style={{ backgroundColor: pill.dot }}
-                        />
-                        <span className="text-[10.5px] font-mono text-[#FFF8E7] truncate tabular-nums">
-                          {pill.count} {pill.label}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-
-                  {/* Primary Start / Stop Button (54dp) */}
-                  <button
-                    type="button"
-                    onClick={handleToggleWatchdog}
-                    className="w-full h-[54px] rounded-full font-bold text-[15px] flex items-center justify-center gap-2 cursor-pointer transition-transform active:scale-[0.99]"
-                    style={{
-                      background: isWatchdogRunning
-                        ? 'linear-gradient(90deg, #FB7185 0%, #D94662 100%)'
-                        : 'linear-gradient(90deg, #E09145 0%, #B86B28 100%)',
-                      color: isWatchdogRunning ? '#FFFFFF' : '#160D09',
-                      boxShadow: isWatchdogRunning
-                        ? '0 6px 16px rgba(251,113,133,0.32)'
-                        : '0 6px 16px rgba(224,145,69,0.32)',
-                    }}
-                  >
-                    {isWatchdogRunning ? (
-                      <>
-                        <Square className="w-[19px] h-[19px] fill-current" />
-                        <span>Stop เฝ้าดู</span>
-                      </>
-                    ) : (
-                      <>
-                        <Play className="w-[19px] h-[19px] fill-current" />
-                        <span>Start</span>
-                      </>
-                    )}
-                  </button>
-
-                  {/* Manual Window Tile Action + Overlay Preview Toggle */}
-                  {enabledClones.length > 0 && (
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          addLog('TILE', `จัดขนาดและเรียงหน้าต่างพอดีจอแล้ว ${enabledClones.length}/${enabledClones.length} จอ`);
-                          showToast(`จัดเรียงหน้าต่างใหม่แล้ว ${enabledClones.length} จอ`);
-                        }}
-                        className="flex-1 h-[42px] rounded-full bg-[#362017] border border-[#C68B59]/30 text-[#E09145] text-[12px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer hover:bg-[#43291E]"
-                      >
-                        <LayoutGrid className="w-4 h-4 shrink-0" />
-                        <span className="truncate">จัดเรียงหน้าต่าง (Tile)</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (!isWatchdogRunning) {
-                            setIsWatchdogRunning(true);
-                            setIsServerRunning(true);
-                          }
-                          setEnableOverlay(true);
-                          setShowOverlayBar((v) => !v);
-                        }}
-                        className={`h-[42px] px-3.5 rounded-full border text-[12px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition-colors ${
-                          showOverlayBar && isWatchdogRunning && enableOverlay
-                            ? 'bg-[#173624] border-[#4ADE80]/55 text-[#4ADE80]'
-                            : 'bg-[#362017] border-[#C68B59]/30 text-[#FFF8E7] hover:bg-[#43291E]'
-                        }`}
-                      >
-                        <Layers className="w-4 h-4 shrink-0" />
-                        <span>{showOverlayBar && isWatchdogRunning && enableOverlay ? 'ซ่อนแถบลอย' : 'ดูแถบลอย'}</span>
-                      </button>
-                    </div>
-                  )}
-
-                  {/* Exact compact meta info line */}
-                  <div className="text-[12px] text-[#D7C0AE] truncate">
-                    เช็กทุก {checkInterval}วิ • หลุดเกิน {disconnectTimeout}วิ • หน่วงเปิด{' '}
-                    {launchDelay}วิ • Overlay {enableOverlay ? 'เปิด' : 'พร้อม'}
-                  </div>
                 </SundaeCard>
               </div>
 
-              {/* Section title */}
-              <div className="px-1 pt-2.5 text-[15px] font-bold text-[#FFF8E7]">
-                สถานะตัวโคลน ({enabledClones.length})
+              {/* Compact Pill Toolbar Row */}
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                <button
+                  type="button"
+                  onClick={handleToggleWatchdog}
+                  className="h-[36px] px-3 rounded-full text-[11.5px] font-bold flex items-center gap-1 shrink-0 cursor-pointer"
+                  style={{
+                    backgroundColor: isWatchdogRunning ? '#FB7185' : '#E09145',
+                    color: isWatchdogRunning ? '#FFFFFF' : '#160D09',
+                  }}
+                >
+                  {isWatchdogRunning ? (
+                    <>
+                      <Square className="w-3.5 h-3.5 fill-current" />
+                      <span>Stop เฝ้าดู</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                      <span>Start</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleToggleOpenAllNoRejoin}
+                  className={`h-[36px] px-3 rounded-full text-[11.5px] font-bold flex items-center gap-1 shrink-0 cursor-pointer border ${
+                    isOpenOnlyRunning
+                      ? 'bg-[#FB7185] border-transparent text-white'
+                      : 'bg-[#362017] border-[#4ADE80]/50 text-[#4ADE80] hover:bg-[#43291E]'
+                  }`}
+                >
+                  {isOpenOnlyRunning ? (
+                    <>
+                      <Square className="w-3.5 h-3.5 fill-current" />
+                      <span>ปิดทุกจอ</span>
+                    </>
+                  ) : (
+                    <>
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>เปิดจอ (ไม่รีจอย)</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !useVirtualDisplays;
+                    setUseVirtualDisplays(next);
+                    showToast(
+                      next
+                        ? 'เปิดโหมด Virtual Display แล้ว (กดที่ภาพพรีวิวเพื่อควบคุมจอ)'
+                        : 'สลับกลับโหมดหน้าต่างลอยแล้ว'
+                    );
+                  }}
+                  className={`h-[36px] px-3 rounded-full border text-[11.5px] font-bold flex items-center gap-1 shrink-0 cursor-pointer ${
+                    useVirtualDisplays
+                      ? 'bg-[#173624] border-[#4ADE80]/50 text-[#4ADE80]'
+                      : 'bg-[#362017] border-[#C68B59]/35 text-[#D7C0AE]'
+                  }`}
+                >
+                  <Monitor className="w-3.5 h-3.5" />
+                  <span>{useVirtualDisplays ? 'Virtual: ON' : 'Virtual: OFF'}</span>
+                </button>
+                {useVirtualDisplays && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const order = ['match_tile', '640x360', '480x270', '320x180'] as const;
+                      const next = order[(order.indexOf(vdResolution) + 1) % order.length];
+                      setVdResolution(next);
+                      const nextLabel =
+                        vdResolutionOptions.find((o) => o.key === next)?.label ?? next;
+                      showToast(`ตั้งความละเอียดจอเสมือนเป็น ${nextLabel} แล้ว`);
+                    }}
+                    className="h-[36px] px-3 rounded-full bg-[#362017] border border-[#E09145]/45 text-[#E09145] text-[11.5px] font-bold flex items-center gap-1 shrink-0 cursor-pointer hover:bg-[#43291E]"
+                  >
+                    <Maximize2 className="w-3.5 h-3.5" />
+                    <span>{activeVdLabel}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !isPreviewPaused;
+                    setIsPreviewPaused(next);
+                    showToast(
+                      next
+                        ? 'พักภาพพรีวิวแล้ว (ลดภาระเครื่อง • ระบบเฝ้าดูยังทำงานต่อ)'
+                        : 'เปิดภาพพรีวิวสดแล้ว'
+                    );
+                  }}
+                  className={`h-[36px] px-3 rounded-full border text-[11.5px] font-bold flex items-center gap-1 shrink-0 cursor-pointer ${
+                    isPreviewPaused
+                      ? 'bg-[#3D310E] border-[#FACC15]/55 text-[#FACC15]'
+                      : 'bg-[#362017] border-[#C68B59]/35 text-[#FFF8E7] hover:bg-[#43291E]'
+                  }`}
+                >
+                  {isPreviewPaused ? (
+                    <>
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>เปิดภาพ</span>
+                    </>
+                  ) : (
+                    <>
+                      <Pause className="w-3.5 h-3.5" />
+                      <span>พักภาพ</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setWorkerTab('settings')}
+                  className="h-[36px] px-3 rounded-full bg-[#362017] border border-[#C68B59]/35 text-[#FFF8E7] text-[11.5px] font-bold flex items-center gap-1 shrink-0 cursor-pointer hover:bg-[#43291E]"
+                >
+                  <Settings className="w-3.5 h-3.5" />
+                  <span>ตั้งค่ารวม</span>
+                </button>
+                {!useVirtualDisplays && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      addLog('TILE', `จัดขนาดและเรียงหน้าต่างพอดีจอแล้ว ${enabledClones.length}/${enabledClones.length} จอ`);
+                      showToast(`จัดเรียงหน้าต่างใหม่แล้ว ${enabledClones.length} จอ`);
+                    }}
+                    className="h-[36px] px-3 rounded-full bg-[#362017] border border-[#C68B59]/35 text-[#E09145] text-[11.5px] font-bold flex items-center gap-1 shrink-0 cursor-pointer hover:bg-[#43291E]"
+                  >
+                    <LayoutGrid className="w-3.5 h-3.5" />
+                    <span>จัดเรียงจอ</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    addLog('SCAN', `สแกนพบแอปโคลน ${enabledClones.length} ตัว (มีครบแล้ว)`);
+                    showToast(`สแกนหาตัวโคลนแล้ว: พบ ${enabledClones.length} จอ`);
+                  }}
+                  className="h-[36px] px-3 rounded-full bg-[#173624] border border-[#4ADE80]/45 text-[#4ADE80] text-[11.5px] font-bold flex items-center gap-1 shrink-0 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>สแกนเพิ่มจอ</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setApkStatusText(null);
+                    setShowApkInstaller(true);
+                  }}
+                  className="h-[36px] px-3 rounded-full bg-[#362017] border border-[#4ADE80]/45 text-[#4ADE80] text-[11.5px] font-bold flex items-center gap-1 shrink-0 cursor-pointer hover:bg-[#43291E]"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>ติดตั้งตัวโคลน</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!isWatchdogRunning) {
+                      setIsWatchdogRunning(true);
+                      setIsServerRunning(true);
+                    }
+                    setEnableOverlay(true);
+                    setShowOverlayBar((v) => !v);
+                  }}
+                  className="h-[36px] px-3 rounded-full bg-[#362017] border border-[#C68B59]/35 text-[#D7C0AE] text-[11.5px] font-bold flex items-center gap-1 shrink-0 cursor-pointer"
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  <span>{showOverlayBar && isWatchdogRunning && enableOverlay ? 'ซ่อนแถบลอย' : 'แถบลอย'}</span>
+                </button>
               </div>
 
-              {/* Clone Live Status Cards */}
-              {enabledClones.map((clone) => {
-                const meta = STATUS_META[clone.status];
-                return (
-                  <SundaeCard key={clone.packageName} borderColor={`${meta.color}59`}>
-                    <div className="flex items-center gap-2.5">
-                      <span
-                        className="w-3 h-3 rounded-full shrink-0"
-                        style={{ backgroundColor: meta.color }}
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="text-[15px] font-bold text-[#FFF8E7] truncate">
-                          {clone.username || clone.displayLabel}
+              {/* Multi-Session Grid (2 columns in phone preview) */}
+              <div className="grid grid-cols-2 gap-2.5">
+                {enabledClones.map((clone, idx) => {
+                  const meta = STATUS_META[clone.status];
+                  const isActive = clone.status === 'IN_GAME' || clone.status === 'WAITING';
+                  const shortTag =
+                    clone.status === 'IN_GAME'
+                      ? 'RUNNING'
+                      : clone.status === 'WAITING'
+                        ? 'WAITING'
+                        : clone.status === 'NEED_VERIFY'
+                          ? 'VERIFY'
+                          : 'STOPPED';
+                  const bannerText =
+                    clone.status === 'IN_GAME'
+                      ? 'อยู่ในเกม • จอพร้อม'
+                      : clone.status === 'WAITING'
+                        ? 'กำลังเปิด • รอสัญญาณ'
+                        : clone.status === 'NEED_VERIFY'
+                          ? 'ติดยืนยันตัวตน'
+                          : 'หยุดทำงาน / หลุด';
+                  return (
+                    <div
+                      key={clone.packageName}
+                      className="rounded-[15px] bg-[#2B1912] p-2.5 space-y-1.5 min-w-0"
+                      style={{ border: `1px solid ${meta.color}66` }}
+                    >
+                      {/* Top row */}
+                      <div className="flex items-center justify-between gap-1">
+                        <div className="flex items-center gap-1 min-w-0">
+                          <span
+                            className="w-[7px] h-[7px] rounded-full shrink-0"
+                            style={{ backgroundColor: meta.color }}
+                          />
+                          <span
+                            className="text-[10.5px] font-bold truncate"
+                            style={{ color: meta.color }}
+                          >
+                            {clone.username || clone.displayLabel} • {shortTag}
+                          </span>
                         </div>
-                        <div className="text-[12px] text-[#D7C0AE] truncate">
-                          {clone.packageName}
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            showToast(`เมนู ${clone.displayLabel}: Rejoin / Stop / Tile / จัดการบัญชี`)
+                          }
+                          className="w-6 h-6 rounded-[8px] bg-[#362017] flex items-center justify-center text-[#FFF8E7] shrink-0 cursor-pointer"
+                          aria-label="เมนูจอนี้"
+                        >
+                          <MoreVertical className="w-3.5 h-3.5" />
+                        </button>
                       </div>
-                      <span
-                        className="rounded-full px-2.5 py-1 text-[10.5px] font-mono font-bold whitespace-nowrap shrink-0"
+
+                      {/* Inner status strip */}
+                      <div
+                        className="rounded-[8px] px-2 py-1 text-[9.5px] truncate"
                         style={{
                           backgroundColor: meta.bg,
                           color: meta.color,
-                          border: `1px solid ${meta.color}73`,
+                          border: `1px solid ${meta.color}40`,
                         }}
                       >
-                        {meta.label}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="min-w-0 flex-1 space-y-0.5">
-                        <div className="text-[12px] text-[#D7C0AE] truncate">
-                          Place ID: {clone.placeId || '-'}
-                        </div>
-                        <div className="text-[12px] text-[#A68974] truncate">
-                          สัญญาณล่าสุด: {formatSignalText(clone.lastSignalSec)}
-                          {clone.rejoinCount > 0 ? ` • รีจอย ${clone.rejoinCount} ครั้ง` : ''}
-                        </div>
+                        {bannerText}
                       </div>
+
+                      {/* 16:9 full-bleed preview box (tap to open interactive viewer) */}
                       <button
                         type="button"
-                        onClick={() => handleRejoinOne(clone.packageName)}
-                        className="h-[48px] px-4 rounded-full font-bold text-[13px] flex items-center gap-1.5 shrink-0 cursor-pointer"
-                        style={{
-                          background: 'linear-gradient(90deg, #E09145 0%, #B86B28 100%)',
-                          color: '#160D09',
-                          boxShadow: '0 4px 12px rgba(224,145,69,0.28)',
-                        }}
+                        onClick={() => setViewingPkg(clone.packageName)}
+                        className="relative aspect-[16/9] w-full rounded-[9px] bg-[#0A0604] overflow-hidden flex flex-col items-center justify-center gap-0.5 px-1 border border-[#C68B59]/20 cursor-pointer hover:border-[#E09145]/55 transition-colors"
                       >
-                        <RefreshCw className="w-[18px] h-[18px]" />
-                        <span>Rejoin ทันที</span>
+                        {isPreviewPaused ? (
+                          <Pause className="w-5 h-5 text-[#FACC15]/80" />
+                        ) : (
+                          <Monitor
+                            className="w-5 h-5"
+                            style={{ color: `${meta.color}99` }}
+                          />
+                        )}
+                        <span className="font-mono text-[9px] text-[#D7C0AE] truncate max-w-full">
+                          {clone.packageName.split('.').pop()}
+                        </span>
+                        <span
+                          className="text-[8.5px]"
+                          style={{ color: isPreviewPaused ? '#FACC15' : '#A68974' }}
+                        >
+                          {isPreviewPaused
+                            ? 'พักภาพอยู่ (ลดภาระ)'
+                            : useVirtualDisplays && isActive
+                              ? 'แตะเพื่อควบคุมสด'
+                              : isActive
+                                ? 'แตะดูพรีวิวจอ'
+                                : 'ไม่ได้เปิดจอ'}
+                        </span>
                       </button>
-                    </div>
 
-                    {clone.status === 'KEY_REQUIRED' && (
-                      <div className="grid grid-cols-2 gap-2">
+                      {/* 4-line metrics block */}
+                      <div className="font-mono text-[9.5px] leading-[13px] space-y-0.5">
+                        <div className="text-[#FFF8E7] font-semibold truncate">
+                          {clone.userId || `Place ${clone.placeId || '-'}`}
+                        </div>
+                        <div className="text-[#D7C0AE]">
+                          {useVirtualDisplays ? `D${59 + idx}` : `S${idx + 1}`} •{' '}
+                          {clone.lastSignalSec !== null ? `${clone.lastSignalSec}s` : '-'}
+                        </div>
+                        <div className="text-[#E09145]">
+                          CPU {clone.cpuPercent !== undefined && isActive ? `${clone.cpuPercent.toFixed(1)}%` : '--%'}
+                        </div>
+                        <div className="text-[#A68974]">
+                          RAM {clone.ramMb !== undefined && clone.ramMb > 0 && isActive ? `${clone.ramMb} MB` : '-- MB'}
+                        </div>
+                      </div>
+
+                      {/* Bottom Stop/Start + Rejoin row */}
+                      <div className="grid grid-cols-2 gap-1.5 pt-0.5">
                         <button
                           type="button"
-                          onClick={() => {
-                            const existing = keyRequests.find((r) => r.packageName === clone.packageName)?.keyLink;
-                            const link = existing || 'https://auth.platoboost.com/demo-key-link';
-                            void copyText(link, 'คัดลอกลิงก์รับคีย์แล้ว');
-                          }}
-                          className="h-[46px] rounded-full bg-[#362017] border border-[#C68B59]/30 text-[#E09145] text-[12px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer hover:bg-[#43291E] min-w-0 px-2"
+                          onClick={() =>
+                            isActive ? handleStopOne(clone.packageName) : handleRejoinOne(clone.packageName)
+                          }
+                          className={`h-[32px] rounded-[9px] text-[10.5px] font-bold cursor-pointer border ${
+                            isActive
+                              ? 'bg-[#362017] text-[#FFF8E7] border-[#C68B59]/40'
+                              : 'bg-[#173624] text-[#4ADE80] border-[#4ADE80]/45'
+                          }`}
                         >
-                          <Copy className="w-4 h-4 shrink-0" />
-                          <span className="truncate">คัดลอกลิงก์คีย์</span>
+                          {isActive ? 'Stop' : 'Start'}
                         </button>
                         <button
                           type="button"
-                          onClick={() => {
-                            const reqId = `${savedDeviceName}_${clone.packageName}`;
-                            setKeyRequests((prev) => {
-                              const exists = prev.some((r) => r.packageName === clone.packageName);
-                              const nextItem = {
-                                id: reqId,
-                                deviceName: savedDeviceName,
-                                packageName: clone.packageName,
-                                displayLabel: clone.username || clone.displayLabel,
-                                keyFilePath: 'gloop/external/Internals/Cache/license',
-                                keyLink: 'https://auth.platoboost.com/demo-key-link',
-                                keyStatus: 'LINK_READY' as const,
-                              };
-                              return exists
-                                ? prev.map((r) => (r.packageName === clone.packageName ? nextItem : r))
-                                : [nextItem, ...prev];
-                            });
-                            addLog(clone.packageName, 'ส่งลิงก์รับคีย์ไปยัง Master แล้ว');
-                            showToast('ส่งลิงก์รับคีย์ให้เครื่องหลัก (Master) แล้ว');
-                          }}
-                          className="h-[46px] rounded-full bg-[#3D310E] border border-[#FACC15]/40 text-[#FACC15] text-[12px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer hover:bg-[#4A3B12] min-w-0 px-2"
+                          onClick={() => handleRejoinOne(clone.packageName)}
+                          className="h-[32px] rounded-[9px] bg-[#B86B28] text-[#160D09] text-[10.5px] font-bold cursor-pointer hover:brightness-110"
                         >
-                          <KeyRound className="w-4 h-4 shrink-0" />
-                          <span className="truncate">ส่งให้ Master</span>
+                          Rejoin
                         </button>
                       </div>
-                    )}
-                  </SundaeCard>
-                );
-              })}
+                    </div>
+                  );
+                })}
+              </div>
 
-              {/* Recent Event Logs Card */}
-              <div className="pt-1">
+              <div className="px-1 text-[11px] text-[#A68974] truncate">
+                เช็กทุก {checkInterval}วิ • หลุดเกิน {disconnectTimeout}วิ • หน่วงเปิด {launchDelay}วิ
+              </div>
+
+              {/* Collapsible Recent Event Logs Card */}
+              <div className="pt-0.5">
                 <SundaeCard>
-                  <div className="flex items-center justify-between">
-                    <span className="text-[15px] font-bold text-[#FFF8E7]">
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => setLogsExpanded((v) => !v)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') setLogsExpanded((v) => !v);
+                    }}
+                    className="flex items-center justify-between cursor-pointer"
+                  >
+                    <span className="text-[13.5px] font-bold text-[#FFF8E7]">
                       บันทึกการทำงานล่าสุด ({logs.length})
                     </span>
-                    <button
-                      type="button"
-                      disabled={logs.length === 0}
-                      onClick={() => setLogs([])}
-                      className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-[#362017] disabled:opacity-40 cursor-pointer"
-                      aria-label="ล้างบันทึก"
-                    >
-                      <Delete
-                        className="w-5 h-5"
-                        style={{ color: logs.length > 0 ? '#E09145' : '#A68974' }}
-                      />
-                    </button>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={logs.length === 0}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setLogs([]);
+                        }}
+                        className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-[#362017] disabled:opacity-40 cursor-pointer"
+                        aria-label="ล้างบันทึก"
+                      >
+                        <Delete
+                          className="w-4 h-4"
+                          style={{ color: logs.length > 0 ? '#E09145' : '#A68974' }}
+                        />
+                      </button>
+                      <span className="text-[11px] text-[#D7C0AE] px-1">
+                        {logsExpanded ? 'ซ่อน' : 'ดู'}
+                      </span>
+                    </div>
                   </div>
 
-                  {logs.length === 0 ? (
-                    <div className="text-[12px] text-[#A68974]">ยังไม่มีประวัติเหตุการณ์</div>
-                  ) : (
-                    <div className="space-y-1.5">
-                      {logs.slice(0, 12).map((log) => (
-                        <div
-                          key={log.id}
-                          className="rounded-[10px] bg-[#160D09]/55 px-2.5 py-1.5 flex items-start gap-2"
-                        >
-                          <span
-                            className="text-[11px] font-mono shrink-0 tabular-nums"
-                            style={{ color: log.isError ? '#FB7185' : '#E09145' }}
+                  {logsExpanded &&
+                    (logs.length === 0 ? (
+                      <div className="text-[12px] text-[#A68974]">ยังไม่มีประวัติเหตุการณ์</div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {logs.slice(0, 12).map((log) => (
+                          <div
+                            key={log.id}
+                            className="rounded-[10px] bg-[#160D09]/55 px-2.5 py-1.5 flex items-start gap-2"
                           >
-                            {log.time}
-                          </span>
-                          <div className="min-w-0 flex-1">
-                            <div className="text-[11px] font-mono text-[#D7C0AE] truncate">
-                              {log.source}
-                            </div>
-                            <div
-                              className="text-[12px] leading-[16px]"
-                              style={{ color: log.isError ? '#FB7185' : '#FFF8E7' }}
+                            <span
+                              className="text-[11px] font-mono shrink-0 tabular-nums"
+                              style={{ color: log.isError ? '#FB7185' : '#E09145' }}
                             >
-                              {log.message}
+                              {log.time}
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <div className="text-[11px] font-mono text-[#D7C0AE] truncate">
+                                {log.source}
+                              </div>
+                              <div
+                                className="text-[12px] leading-[16px]"
+                                style={{ color: log.isError ? '#FB7185' : '#FFF8E7' }}
+                              >
+                                {log.message}
+                              </div>
                             </div>
                           </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
+                        ))}
+                      </div>
+                    ))}
                 </SundaeCard>
               </div>
+
+              {/* Interactive Virtual Display Viewer Modal */}
+              {viewingPkg && (() => {
+                const idx = clones.findIndex((c) => c.packageName === viewingPkg);
+                const activeClone = clones[idx];
+                if (!activeClone) return null;
+                const displayId = useVirtualDisplays ? 59 + idx : null;
+                const meta = STATUS_META[activeClone.status];
+                const isRunning = activeClone.status !== 'DISCONNECTED';
+                const activeVirtualCount = useVirtualDisplays ? clones.length : 0;
+                const canSyncAll = useVirtualDisplays && activeVirtualCount > 1;
+                const targetCount = viewerSyncAll && canSyncAll ? activeVirtualCount : 1;
+
+                const closeViewer = () => {
+                  setViewingPkg(null);
+                  setViewerTextOpen(true);
+                  setViewerTap(null);
+                  setViewerLastTapNorm(null);
+                  setViewerSendStatus(null);
+                  setViewerPendingAutoPaste(null);
+                  setViewerSyncAll(false);
+                  setViewerText('');
+                };
+
+                const sendViewerPayload = (raw: string, singleSuccessMsg: string) => {
+                  const cleaned = raw.replace(/\n/g, ' ').replace(/\r/g, '').trim();
+                  if (!cleaned) {
+                    if (viewerLastSentText) {
+                      setViewerText(viewerLastSentText);
+                      setViewerPendingAutoPaste(viewerLastSentText);
+                      setViewerSendStatus('พร้อมวาง: แตะช่องในจอโคลนได้เลย');
+                      showToast('ดึงข้อความเดิมกลับมาแล้ว แตะช่องในจอโคลนเพื่อวาง');
+                    }
+                    return;
+                  }
+                  setViewerLastSentText(cleaned);
+                  setViewerPendingAutoPaste(cleaned);
+                  // Keep all characters in viewerText so user can tap the clone spot or send again
+                  const msg =
+                    targetCount > 1
+                      ? `ส่งแล้ว ${targetCount}/${targetCount} จอ (แตะช่องอื่นเพื่อวางต่อได้)`
+                      : singleSuccessMsg;
+                  setViewerSendStatus(msg);
+                  window.setTimeout(() => {
+                    setViewerSendStatus((cur) => (cur === msg ? null : cur));
+                  }, 2400);
+                  showToast(
+                    targetCount > 1
+                      ? `พร้อมวาง "${cleaned}" • แตะช่องในจอโคลน (${targetCount} จอ)`
+                      : displayId !== null
+                        ? `ส่ง "${cleaned}" แล้ว (ข้อความยังค้างอยู่ แตะช่องที่จะใส่ได้เลย)`
+                        : 'พรีวิว: ต้องเปิด Virtual: ON ก่อนส่งข้อความ'
+                  );
+                };
+
+                return (
+                  <div
+                    className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-3"
+                    onClick={closeViewer}
+                  >
+                    <div
+                      className="w-full max-w-[440px] rounded-[18px] bg-[#1E130E] border border-[#C68B59]/40 overflow-hidden shadow-2xl"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {/* Top Header */}
+                      <div className="px-3.5 py-2.5 bg-[#2A1912] border-b border-[#C68B59]/25 flex items-center justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[13px] font-bold text-[#FFF8E7] truncate">
+                              {activeClone.displayLabel}
+                            </span>
+                            <span
+                              className="px-1.5 py-0.5 rounded-[6px] text-[9px] font-mono font-bold shrink-0 border"
+                              style={{
+                                color: useVirtualDisplays && displayId !== null ? '#4ADE80' : meta.color,
+                                backgroundColor:
+                                  useVirtualDisplays && displayId !== null ? '#173624' : meta.bg,
+                                borderColor:
+                                  useVirtualDisplays && displayId !== null
+                                    ? 'rgba(74, 222, 128, 0.45)'
+                                    : 'rgba(198, 139, 89, 0.35)',
+                              }}
+                            >
+                              {displayId !== null ? `LIVE D${displayId}` : 'พรีวิวจอลอย'}
+                            </span>
+                          </div>
+                          <div className="text-[10px] font-mono text-[#A68974] truncate">
+                            {activeClone.packageName}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {displayId !== null && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setViewerHideKeyboard((prev) => {
+                                  const next = !prev;
+                                  setViewerSendStatus(
+                                    next ? 'เปิดซ่อนคีย์บอร์ดจอโคลนแล้ว' : 'ปิดการซ่อนคีย์บอร์ดชั่วคราว'
+                                  );
+                                  showToast(
+                                    next
+                                      ? 'เปิดโหมดซ่อนคีย์บอร์ดเมื่อแตะจอโคลนแล้ว'
+                                      : 'อนุญาตให้คีย์บอร์ดเด้งได้ตามปกติ'
+                                  );
+                                  return next;
+                                });
+                              }}
+                              className={`h-8 px-2.5 rounded-full text-[11px] font-bold flex items-center gap-1 border cursor-pointer transition ${
+                                viewerHideKeyboard
+                                  ? 'bg-[#173624] text-[#4ADE80] border-[#4ADE80]/60'
+                                  : 'bg-[#362017] text-[#D7C0AE] border-[#C68B59]/40 hover:bg-[#44281D]'
+                              }`}
+                            >
+                              <Keyboard className="w-3.5 h-3.5" />
+                              <span>{viewerHideKeyboard ? 'ซ่อน KB' : 'เปิด KB'}</span>
+                            </button>
+                          )}
+                          {canSyncAll && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setViewerSyncAll((prev) => {
+                                  const next = !prev;
+                                  setViewerSendStatus(
+                                    next ? `เปิดซิงก์ ${activeVirtualCount} จอ` : 'ปิดซิงก์ (คุมจอเดียว)'
+                                  );
+                                  showToast(
+                                    next
+                                      ? `เปิดซิงก์การกดและคีย์บอร์ด ${activeVirtualCount} จอ`
+                                      : 'ปิดซิงก์ (คุมเฉพาะจอนี้)'
+                                  );
+                                  return next;
+                                });
+                              }}
+                              className={`h-8 px-2.5 rounded-full text-[11px] font-bold flex items-center gap-1 border cursor-pointer transition ${
+                                viewerSyncAll
+                                  ? 'bg-[#E09145]/25 text-[#E09145] border-[#E09145]/75'
+                                  : 'bg-[#362017] text-[#D7C0AE] border-[#C68B59]/40 hover:bg-[#44281D]'
+                              }`}
+                            >
+                              <RefreshCw className="w-3.5 h-3.5" />
+                              <span>{viewerSyncAll ? `ซิงก์ ${activeVirtualCount} จอ` : 'ซิงก์'}</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={closeViewer}
+                            className="h-8 px-2.5 rounded-full bg-[#3A1616] text-[#F87171] border border-[#F87171]/50 text-[11px] font-bold flex items-center gap-1 shrink-0 cursor-pointer hover:brightness-110"
+                            aria-label="ปิดหน้าต่าง"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                            <span>ปิด</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Interactive Virtual Surface */}
+                      <div className="p-3 bg-[#160D09]">
+                        <div
+                          role="button"
+                          tabIndex={0}
+                          onClick={(e) => {
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                            const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+                            setViewerTap({ x: nx, y: ny });
+                            setViewerLastTapNorm({ x: nx, y: ny });
+                            if (useVirtualDisplays && displayId !== null) {
+                              const [vw, vh] =
+                                vdResolution === '480x270'
+                                  ? [480, 270]
+                                  : vdResolution === '320x180'
+                                    ? [320, 180]
+                                    : vdResolution === 'match_tile'
+                                      ? [420, 270]
+                                      : [640, 360];
+                              if (viewerPendingAutoPaste) {
+                                const payload = viewerPendingAutoPaste;
+                                setViewerPendingAutoPaste(null);
+                                const status =
+                                  targetCount > 1
+                                    ? `วางออโต้แล้ว ${targetCount}/${targetCount} จอ`
+                                    : 'วางออโต้เข้าจุดที่จิ้มแล้ว';
+                                setViewerSendStatus(status);
+                                window.setTimeout(() => {
+                                  setViewerSendStatus((cur) => (cur === status ? null : cur));
+                                }, 2400);
+                                showToast(
+                                  targetCount > 1
+                                    ? `วางออโต้ "${payload}" พร้อมกัน ${targetCount} จอ`
+                                    : `วางออโต้ "${payload}" ที่ D${displayId} (${Math.round(nx * vw)}, ${Math.round(ny * vh)})`
+                                );
+                              } else {
+                                setViewerSendStatus(null);
+                                showToast(
+                                  targetCount > 1
+                                    ? `ส่งทัชพร้อมกัน ${targetCount} จอ (${Math.round(nx * vw)}, ${Math.round(ny * vh)})`
+                                    : `ส่งทัชไปยัง D${displayId} (${Math.round(nx * vw)}, ${Math.round(ny * vh)})`
+                                );
+                              }
+                            } else {
+                              showToast('เปิดโหมด Virtual: ON เพื่อส่งทัชตรงเข้าจอเสมือน');
+                            }
+                            window.setTimeout(() => setViewerTap(null), 550);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              showToast(`ทดสอบแตะกลางจอ ${activeClone.displayLabel}`);
+                            }
+                          }}
+                          className="relative aspect-[16/10] w-full rounded-[12px] bg-[#0A0604] border border-[#C68B59]/30 overflow-hidden flex flex-col items-center justify-center gap-1.5 cursor-crosshair select-none"
+                        >
+                          <Monitor className="w-9 h-9" style={{ color: `${meta.color}AA` }} />
+                          <div className="text-[12px] font-bold text-[#FFF8E7]">
+                            {useVirtualDisplays && isRunning
+                              ? `สตรีมสด Virtual Display (D${displayId})`
+                              : isRunning
+                                ? 'พรีวิวจอ (โหมดหน้าต่างลอย)'
+                                : 'หน้าจอนี้หยุดทำงานอยู่'}
+                          </div>
+                          <div className="text-[10px] font-mono text-[#D7C0AE] text-center px-4">
+                            {useVirtualDisplays && isRunning
+                              ? viewerPendingAutoPaste
+                                ? 'แตะช่องในจอเพื่อวางออโต้ 1 ที'
+                                : `แตะที่ใดก็ได้เพื่อปักจุดวาง/ส่งทัช • ${activeVdLabel}`
+                              : 'กด Start / Rejoin หรือเปิด Virtual: ON เพื่อทดลองแตะ'}
+                          </div>
+                          {viewerTap && (
+                            <span
+                              className="pointer-events-none absolute w-7 h-7 -ml-3.5 -mt-3.5 rounded-full border-2 border-[#E09145] bg-[#E09145]/25"
+                              style={{ left: `${viewerTap.x * 100}%`, top: `${viewerTap.y * 100}%` }}
+                            />
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Quick Text Input Bar (Tap Paste to arm direct 1-shot tap-to-paste, OR type & press Send) */}
+                      {viewerTextOpen && useVirtualDisplays && (
+                        <div className="px-3 pb-2.5 bg-[#160D09] flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            value={viewerText}
+                            onChange={(e) => setViewerText(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && viewerText.trim()) {
+                                sendViewerPayload(viewerText, 'ส่งเข้าจุดที่จิ้มแล้ว');
+                              }
+                            }}
+                            placeholder={
+                              viewerPendingAutoPaste
+                                ? 'พร้อมวาง 1 ที: แตะช่องในจอโคลนได้เลย'
+                                : viewerSendStatus ??
+                                  (viewerLastTapNorm
+                                    ? 'พิมพ์/วางข้อความแล้วกดส่ง (ไม่เข้ากดส่งซ้ำ)'
+                                    : 'แตะช่องในจอโคลนให้กะพริบก่อน')
+                            }
+                            className={`flex-1 h-[38px] px-2.5 rounded-[12px] bg-[#241610] border text-[11.5px] text-[#FFF8E7] outline-none focus:border-[#E09145] ${
+                              viewerPendingAutoPaste ? 'border-[#E09145]/75' : 'border-[#C68B59]/35'
+                            } ${
+                              viewerPendingAutoPaste
+                                ? 'placeholder:text-[#E09145]'
+                                : viewerSendStatus?.startsWith('ส่งไม่') ||
+                                    viewerSendStatus === 'คลิปบอร์ดว่าง'
+                                  ? 'placeholder:text-[#F87171]'
+                                  : viewerSendStatus
+                                    ? 'placeholder:text-[#4ADE80]'
+                                    : 'placeholder:text-[#8E7360]'
+                            }`}
+                          />
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              let clip = '';
+                              try {
+                                clip = await navigator.clipboard.readText();
+                              } catch {
+                                clip = '';
+                              }
+                              const cleaned = clip.replace(/\n/g, ' ').replace(/\r/g, '').trim();
+                              if (!cleaned) {
+                                setViewerSendStatus('คลิปบอร์ดว่าง');
+                                showToast('ไม่พบข้อความในคลิปบอร์ด (หรือเบราว์เซอร์จำกัดสิทธิ์)');
+                                return;
+                              }
+                              setViewerText(cleaned);
+                              setViewerLastSentText(cleaned);
+                              setViewerPendingAutoPaste(cleaned);
+                              setViewerSendStatus('วางลงช่องแล้ว กดส่งหรือแตะช่องในจอโคลน');
+                              showToast('ดึงข้อความจากคลิปบอร์ดลงช่องแล้ว แตะช่องในจอโคลนเพื่อวาง');
+                            }}
+                            title="วางจากคลิปบอร์ดลงช่องข้อความ"
+                            aria-label="วางจากคลิปบอร์ดลงช่องข้อความ"
+                            className={`w-[38px] h-[38px] rounded-full flex items-center justify-center shrink-0 cursor-pointer border transition ${
+                              viewerPendingAutoPaste
+                                ? 'bg-[#E09145] text-[#160D09] border-[#FFF8E7]/50'
+                                : 'bg-[#362017] text-[#E09145] border-[#C68B59]/35 hover:bg-[#44281D]'
+                            }`}
+                          >
+                            <ClipboardPaste className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => sendViewerPayload(viewerText, 'ส่งเข้าจุดที่จิ้มแล้ว')}
+                            title="ส่งเข้าจุดที่จิ้ม"
+                            aria-label="ส่งเข้าจุดที่จิ้ม"
+                            className="w-[38px] h-[38px] rounded-full bg-[#B86B28] text-[#160D09] flex items-center justify-center shrink-0 cursor-pointer hover:brightness-110"
+                          >
+                            <Send className="w-4 h-4" />
+                          </button>
+                        </div>
+                      )}
+
+                      {/* Action Controls */}
+                      <div className="p-3 pt-2 bg-[#241610] border-t border-[#C68B59]/25 space-y-2">
+                        <div className="grid grid-cols-3 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              showToast(
+                                targetCount > 1
+                                  ? `ส่งปุ่ม Back พร้อมกัน ${targetCount} จอ`
+                                  : displayId !== null
+                                    ? `ส่งปุ่ม Back ไปที่ D${displayId}`
+                                    : 'เปิด Virtual: ON เพื่อส่งปุ่ม Back'
+                              )
+                            }
+                            className="h-[34px] rounded-[9px] bg-[#362017] text-[#FFF8E7] border border-[#C68B59]/35 text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer hover:bg-[#44281D]"
+                          >
+                            <ArrowLeft className="w-3.5 h-3.5" />
+                            Back จอ
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setViewerTextOpen((v) => !v)}
+                            className={`h-[34px] rounded-[9px] border text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer ${
+                              viewerTextOpen
+                                ? 'bg-[#E09145]/25 text-[#E09145] border-[#E09145]/50'
+                                : 'bg-[#362017] text-[#E09145] border-[#C68B59]/35 hover:bg-[#44281D]'
+                            }`}
+                          >
+                            <Keyboard className="w-3.5 h-3.5" />
+                            พิมพ์
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const msg =
+                                targetCount > 1
+                                  ? `สั่งเต็มจอ ${targetCount} จอแล้ว`
+                                  : 'สั่งขยายเต็มจอแล้ว';
+                              setViewerSendStatus(msg);
+                              showToast(msg);
+                            }}
+                            className="h-[34px] rounded-[9px] bg-[#362017] text-[#4ADE80] border border-[#4ADE80]/40 text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer hover:bg-[#173624]"
+                          >
+                            <Maximize2 className="w-3.5 h-3.5" />
+                            เต็มจอ
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              isRunning
+                                ? handleStopOne(activeClone.packageName)
+                                : handleRejoinOne(activeClone.packageName)
+                            }
+                            className={`h-[34px] rounded-[9px] text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer border ${
+                              isRunning
+                                ? 'bg-[#3A1616] text-[#F87171] border-[#F87171]/45'
+                                : 'bg-[#173624] text-[#4ADE80] border-[#4ADE80]/45'
+                            }`}
+                          >
+                            {isRunning ? <Square className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                            {isRunning ? 'Stop' : 'Start'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRejoinOne(activeClone.packageName)}
+                            className="h-[34px] rounded-[9px] bg-[#B86B28] text-[#160D09] text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer hover:brightness-110"
+                          >
+                            <RefreshCw className="w-3.5 h-3.5" />
+                            Rejoin
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           )}
 
@@ -1182,6 +1760,49 @@ export default function App() {
                         </span>
                         <ToggleSwitch checked={autoTileWindows} onChange={setAutoTileWindows} />
                       </div>
+                      <div className="pt-2 border-t border-[#3A271E]/70 space-y-2">
+                        <div>
+                          <div className="text-[13px] font-semibold text-[#FFF8E7]">
+                            ความละเอียดจอเสมือน (Virtual Display)
+                          </div>
+                          <div className="text-[11px] text-[#A68974] mt-0.5">
+                            เลือกขนาดจอเสมือน — เท่าเรียงจอ (พอดี 1 ช่องเหมือนตอนเรียงจอปกติ) หรือเลือกขนาดคงที่
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          {vdResolutionOptions.map((opt) => {
+                            const selected = vdResolution === opt.key;
+                            return (
+                              <button
+                                key={opt.key}
+                                type="button"
+                                onClick={() => {
+                                  setVdResolution(opt.key);
+                                  showToast(`ตั้งความละเอียดจอเสมือนเป็น ${opt.label} แล้ว`);
+                                }}
+                                className="h-[48px] rounded-xl border flex flex-col items-center justify-center cursor-pointer transition-colors"
+                                style={{
+                                  backgroundColor: selected ? 'rgba(74,222,128,0.14)' : '#2C1B13',
+                                  borderColor: selected ? 'rgba(74,222,128,0.7)' : 'rgba(198,139,89,0.35)',
+                                }}
+                              >
+                                <span
+                                  className="text-[12px] font-bold font-mono leading-tight"
+                                  style={{ color: selected ? '#4ADE80' : '#FFF8E7' }}
+                                >
+                                  {opt.label}
+                                </span>
+                                <span
+                                  className="text-[10.5px] leading-tight"
+                                  style={{ color: selected ? 'rgba(74,222,128,0.9)' : '#A68974' }}
+                                >
+                                  {opt.hint}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
                       <div className="pt-2 border-t border-[#3A271E]/70 flex items-center justify-between gap-3">
                         <span className="text-[13px] text-[#FFF8E7]">
                           กราฟิกต่ำสุดอัตโนมัติ (Quality 1)
@@ -1247,7 +1868,7 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() => {
-                              const parsed = Math.max(1, Math.min(240, parseInt(fpsCapDraft || `${optFpsCapValue}`, 10) || 10));
+                              const parsed = Math.max(1, Math.min(240, parseInt(fpsCapDraft || `${optFpsCapValue}`, 10) || 15));
                               setOptFpsCapValue(parsed);
                               setFpsCapDraft(String(parsed));
                               showToast(
@@ -1522,16 +2143,19 @@ export default function App() {
 
               {accountsSection === 'vault' && (
                 <VaultCookieView
-                  entries={vaultEntries}
-                  isSyncConfigured={isSyncConfigured}
-                  onAddBulk={handleAddVaultBulk}
+                  entries={cloudVaultEntries}
+                  isSyncConfigured={false}
+                  onAddBulk={handleAddCloudVaultBulk}
                   onMoveCategory={(id, target: VaultCategory) =>
-                    setVaultEntries((prev) =>
+                    setCloudVaultEntries((prev) =>
                       prev.map((e) => (e.id === id ? { ...e, category: target } : e))
                     )
                   }
-                  onDelete={(id) => setVaultEntries((prev) => prev.filter((e) => e.id !== id))}
+                  onDelete={(id) => setCloudVaultEntries((prev) => prev.filter((e) => e.id !== id))}
                   onToast={showToast}
+                  headerTitle="คลังคุกกี้เครื่องคลาวด์"
+                  subtitleOverride={`ทั้งหมด ${cloudVaultEntries.length} ไอดี • แยกจาก Master (เก็บเฉพาะเครื่องนี้)`}
+                  showSyncButton={false}
                 />
               )}
             </div>
@@ -1566,21 +2190,17 @@ export default function App() {
                   </button>
                 </div>
 
-                {/* 4 Cookie Status Pills matching real MasterDashboardScreen */}
+                {/* 3 Summary Pills matching real MasterDashboardScreen */}
                 <button
                   type="button"
                   onClick={() => setMasterTab('vault')}
-                  className="w-full text-left space-y-1.5 cursor-pointer"
+                  className="w-full text-left cursor-pointer"
                 >
-                  <div className="text-[11px] font-bold text-[#D7C0AE]">
-                    สถานะคุกกี้ (รวม {vaultEntries.length} ใบ)
-                  </div>
-                  <div className="grid grid-cols-4 gap-1.5">
+                  <div className="grid grid-cols-3 gap-2">
                     {[
-                      { label: 'พร้อมส่ง', value: readyEntries.length, accent: '#4ADE80', bg: '#173624' },
-                      { label: 'ใช้อยู่', value: farmingEntries.length, accent: '#E09145', bg: '#3C2312' },
+                      { label: 'จอว่าง', value: freeSlots, accent: '#67E8F9', bg: '#13313A' },
+                      { label: 'ฟาร์มอยู่', value: inGameCount, accent: '#4ADE80', bg: '#173624' },
                       { label: 'ติดยืนยัน', value: verifyEntries.length, accent: '#FACC15', bg: '#3D310E' },
-                      { label: 'เสีย', value: invalidEntries.length, accent: '#FB7185', bg: '#401A21' },
                     ].map((m) => (
                       <div
                         key={m.label}
@@ -1719,126 +2339,6 @@ export default function App() {
                 )}
               </SundaeCard>
 
-              {/* Incoming Delta Key Relay Requests (only when link is ready) */}
-              {(() => {
-                const linkedKeyRequests = keyRequests.filter((r) => r.keyLink.trim().length > 0);
-                if (linkedKeyRequests.length === 0) return null;
-                return (
-                <SundaeCard borderColor="rgba(250,204,21,0.55)">
-                  <div className="flex items-center gap-2">
-                    <KeyRound className="w-5 h-5 text-[#FACC15]" />
-                    <span className="text-[15px] font-bold text-[#FACC15]">
-                      คำขอคีย์ตัวรัน ({linkedKeyRequests.length})
-                    </span>
-                  </div>
-                  <div className="text-[11.5px] text-[#D7C0AE]">
-                    เปิดลิงก์ไปรับคีย์จากเครื่องนี้ แล้ววางคีย์ส่งกลับให้เครื่องคลาวด์เขียนลงไฟล์ license / delta_key เองอัตโนมัติ
-                  </div>
-                  <div className="space-y-2.5">
-                    {linkedKeyRequests.map((req) => {
-                      const draft = keyDrafts[req.id] ?? '';
-                      const isSent = req.keyStatus === 'KEY_SENT';
-                      return (
-                        <div
-                          key={req.id}
-                          className="rounded-[14px] bg-[#160D09]/65 p-3 space-y-2"
-                          style={{
-                            border: `1px solid ${isSent ? 'rgba(74,222,128,0.45)' : 'rgba(250,204,21,0.38)'}`,
-                          }}
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="min-w-0">
-                              <div className="text-[13px] font-bold text-[#FFF8E7] truncate">
-                                {req.deviceName} • {req.displayLabel}
-                              </div>
-                              <div className="text-[10.5px] font-mono text-[#A68974] truncate">
-                                ไฟล์: {req.keyFilePath}
-                              </div>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setKeyRequests((prev) => prev.filter((item) => item.id !== req.id))
-                              }
-                              className="w-7 h-7 rounded-full flex items-center justify-center text-[#A68974] hover:bg-[#362017] cursor-pointer shrink-0"
-                              aria-label="ปิดคำขอ"
-                            >
-                              <X className="w-4 h-4" />
-                            </button>
-                          </div>
-
-                          {req.keyLink && (
-                            <div className="space-y-2">
-                              <div className="rounded-[10px] bg-[#160D09] border border-[#C68B59]/25 px-2.5 py-1.5 font-mono text-[10.5px] text-[#38BDF8] truncate select-all">
-                                {req.keyLink}
-                              </div>
-                              <div className="grid grid-cols-2 gap-2">
-                                <button
-                                  type="button"
-                                  onClick={() => void copyText(req.keyLink, 'คัดลอกลิงก์รับคีย์แล้ว')}
-                                  className="h-[42px] rounded-full bg-[#3D310E] border border-[#FACC15]/40 text-[#FACC15] text-[12px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer hover:bg-[#4A3B12] min-w-0 px-2"
-                                >
-                                  <Copy className="w-3.5 h-3.5 shrink-0" />
-                                  <span className="truncate">คัดลอกลิงก์</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => showToast(`เปิดลิงก์รับคีย์: ${req.keyLink}`)}
-                                  className="h-[42px] rounded-full bg-[#3C2312] border border-[#E09145]/45 text-[#E09145] text-[12px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer min-w-0 px-2"
-                                >
-                                  <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                                  <span className="truncate">เปิดลิงก์</span>
-                                </button>
-                              </div>
-                            </div>
-                          )}
-
-                          {isSent ? (
-                            <div className="rounded-[10px] bg-[#173624] border border-[#4ADE80]/45 px-2.5 py-2 text-[11px] font-bold text-[#4ADE80]">
-                              ✓ ส่งคีย์กลับไปแล้ว รอเครื่องคลาวด์เขียนลงไฟล์และเปิดจอใหม่
-                            </div>
-                          ) : (
-                            <>
-                              <input
-                                type="text"
-                                value={draft}
-                                onChange={(e) =>
-                                  setKeyDrafts((prev) => ({ ...prev, [req.id]: e.target.value }))
-                                }
-                                placeholder="วางคีย์ Delta ที่นี่..."
-                                className="w-full h-[42px] rounded-xl bg-[#160D09] border border-[#C68B59]/40 px-3 font-mono text-[12px] text-[#FFF8E7] placeholder:text-[#A68974] focus:outline-none focus:border-[#E09145]"
-                              />
-                              <button
-                                type="button"
-                                disabled={draft.trim().length < 4}
-                                onClick={() => {
-                                  setKeyRequests((prev) =>
-                                    prev.map((item) =>
-                                      item.id === req.id ? { ...item, keyStatus: 'KEY_SENT' } : item
-                                    )
-                                  );
-                                  addLog(req.packageName, `ส่งคีย์จาก Master กลับไปยัง ${req.deviceName} แล้ว`);
-                                  showToast(`ส่งคีย์กลับไปให้ ${req.deviceName} (${req.displayLabel}) แล้ว`);
-                                }}
-                                className="w-full h-[44px] rounded-full font-bold text-[12.5px] flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-                                style={{
-                                  background: 'linear-gradient(90deg, #E09145 0%, #B86B28 100%)',
-                                  color: '#160D09',
-                                }}
-                              >
-                                <Send className="w-3.5 h-3.5" />
-                                <span>ส่งคีย์กลับไปใส่ให้</span>
-                              </button>
-                            </>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </SundaeCard>
-                );
-              })()}
-
               <div className="px-1 pt-1 text-[15px] font-bold text-[#FFF8E7]">
                 เครื่องคลาวด์โฟน (1)
               </div>
@@ -1898,13 +2398,11 @@ export default function App() {
                       const chip =
                         slot.status === 'IN_GAME'
                           ? { label: 'ฟาร์ม', color: '#4ADE80', bg: '#173624' }
-                          : slot.status === 'KEY_REQUIRED'
-                            ? { label: 'ติดคีย์', color: '#FACC15', bg: '#3D310E' }
-                            : slot.status === 'WAITING'
-                              ? { label: 'กำลังเปิด', color: '#FACC15', bg: '#3D310E' }
-                              : slot.status === 'NEED_VERIFY'
-                                ? { label: 'ติดยืนยัน', color: '#FB7185', bg: '#401A21' }
-                                : { label: 'ว่าง', color: '#A68974', bg: 'rgba(22,13,9,0.55)' };
+                          : slot.status === 'WAITING'
+                            ? { label: 'กำลังเปิด', color: '#FACC15', bg: '#3D310E' }
+                            : slot.status === 'NEED_VERIFY'
+                              ? { label: 'ติดยืนยัน', color: '#FB7185', bg: '#401A21' }
+                              : { label: 'ว่าง', color: '#A68974', bg: 'rgba(22,13,9,0.55)' };
                       return (
                         <div
                           key={slot.packageName}
@@ -1929,10 +2427,7 @@ export default function App() {
                 {/* Active Slots with Remote Logout */}
                 {(() => {
                   const activeSlots = enabledClones.filter(
-                    (c) =>
-                      c.status === 'IN_GAME' ||
-                      c.status === 'KEY_REQUIRED' ||
-                      c.status === 'WAITING'
+                    (c) => c.status === 'IN_GAME' || c.status === 'WAITING'
                   );
                   if (activeSlots.length === 0) return null;
                   return (
@@ -1942,14 +2437,9 @@ export default function App() {
                           key={`row_${slot.packageName}`}
                           className="rounded-[12px] bg-[#160D09]/45 pl-3 pr-1.5 py-1.5 flex items-center justify-between gap-2"
                         >
-                          <div
-                            className="text-[12px] truncate flex-1"
-                            style={{
-                              color: slot.status === 'KEY_REQUIRED' ? '#FACC15' : '#FFF8E7',
-                            }}
-                          >
+                          <div className="text-[12px] truncate flex-1 text-[#FFF8E7]">
                             {slot.username || slot.packageName.split('.').pop()} •{' '}
-                            {slot.status === 'KEY_REQUIRED' ? 'ติดคีย์ตัวรัน' : slot.status === 'WAITING' ? 'กำลังเปิด' : 'กำลังรัน'}
+                            {slot.status === 'WAITING' ? 'กำลังเปิด' : 'กำลังรัน'}
                           </div>
                           <button
                             type="button"
@@ -2037,6 +2527,13 @@ export default function App() {
                 }
                 onDelete={(id) => setVaultEntries((prev) => prev.filter((e) => e.id !== id))}
                 onToast={showToast}
+                headerTitle="คลังคุกกี้ Master"
+                subtitleOverride={
+                  isSyncConfigured
+                    ? `ทั้งหมด ${vaultEntries.length} ไอดี • ซิงก์ส่งเครื่องคลาวด์`
+                    : `ทั้งหมด ${vaultEntries.length} ไอดี • เก็บเฉพาะ Master`
+                }
+                showSyncButton={true}
               />
             </div>
           )}
@@ -2256,7 +2753,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => {
-                          const parsed = Math.max(1, Math.min(240, parseInt(fpsCapDraft || `${optFpsCapValue}`, 10) || 5));
+                          const parsed = Math.max(1, Math.min(240, parseInt(fpsCapDraft || `${optFpsCapValue}`, 10) || 15));
                           setOptFpsCapValue(parsed);
                           setFpsCapDraft(String(parsed));
                           showToast(`ตั้งค่า FPS = ${parsed} สำหรับส่งไปคลาวด์แล้ว`);
@@ -2523,6 +3020,123 @@ export default function App() {
                 className="px-4 py-2 rounded-xl text-[13px] font-bold bg-[#4ADE80] text-[#160D09] disabled:opacity-40"
               >
                 เริ่มเปิด ({selectedStartPkgs.length} จอ)
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showApkInstaller && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+          onClick={() => setShowApkInstaller(false)}
+        >
+          <div
+            className="w-full max-w-[380px] rounded-[20px] border border-[#C68B59]/45 bg-[#1B110D] p-4 space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-2">
+              <Download className="w-5 h-5 text-[#4ADE80]" />
+              <div className="text-[16px] font-bold text-[#FFF8E7]">ติดตั้งตัวโคลน</div>
+            </div>
+
+            <p className="text-[12px] leading-[17px] text-[#D7C0AE]">
+              เลือกไฟล์ .apk ในเครื่อง (เลือกพร้อมกันหลายไฟล์ได้) หรือวางลิงก์ดาวน์โหลดตรง ติดตั้งผ่าน Root (pm install -r -d)
+            </p>
+
+            <label className="w-full h-[46px] rounded-xl border border-[#4ADE80]/65 text-[#4ADE80] text-[13px] font-semibold flex items-center justify-center gap-2 cursor-pointer hover:bg-[#4ADE80]/10 transition-colors">
+              <FolderOpen className="w-4 h-4" />
+              <span>เลือกไฟล์ APK (ติดตั้งทั้งหมด)</span>
+              <input
+                type="file"
+                accept=".apk,application/vnd.android.package-archive"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  const files = Array.from(e.target.files ?? []);
+                  if (files.length === 0) return;
+                  const msg = `พรีวิว: เตรียมติดตั้ง ${files.length} ไฟล์ (${files[0].name})${apkUninstallFirst ? ' • ลบตัวเก่าก่อนลงใหม่' : ''}${apkStopAndRescan ? ' • ปิดตัวโคลนและสแกนใหม่หลังติดตั้ง' : ''}`;
+                  setApkStatusText(msg);
+                  addLog('APK', msg);
+                  showToast(`พรีวิว: เลือก ${files.length} ไฟล์ APK แล้ว (ติดตั้งจริงบนแอป Android)`);
+                  e.target.value = '';
+                }}
+              />
+            </label>
+
+            <div className="space-y-1">
+              <label className="text-[11px] text-[#D7C0AE]">หรือวางลิงก์ APK (https://...)</label>
+              <input
+                type="url"
+                value={apkUrlInput}
+                onChange={(e) => setApkUrlInput(e.target.value)}
+                placeholder="https://example.com/app.apk"
+                className="w-full h-[42px] px-3 rounded-xl bg-[#2C1B13] border border-[#C68B59]/45 text-[13px] text-[#FFF8E7] placeholder:text-[#8E7360] outline-none focus:border-[#E09145]"
+              />
+            </div>
+
+            <label className="flex items-center gap-2 text-[12px] text-[#FFF8E7] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={apkStopAndRescan}
+                onChange={(e) => setApkStopAndRescan(e.target.checked)}
+                className="accent-[#4ADE80] w-4 h-4"
+              />
+              <span>ปิดตัวโคลนก่อนติดตั้ง + สแกนหาตัวโคลนหลังติดตั้ง</span>
+            </label>
+
+            <div className="space-y-1">
+              <label className="flex items-center gap-2 text-[12px] font-semibold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={apkUninstallFirst}
+                  onChange={(e) => setApkUninstallFirst(e.target.checked)}
+                  className="accent-[#E09145] w-4 h-4"
+                />
+                <span className={apkUninstallFirst ? 'text-[#E09145]' : 'text-[#FFF8E7]'}>
+                  ลบตัวเก่าออกก่อน แล้วค่อยลงตัวใหม่
+                </span>
+              </label>
+              {apkUninstallFirst && (
+                <p className="pl-6 text-[11px] leading-[15px] text-[#D7C0AE]">
+                  ใช้เวลาอัปเดตแล้วลายเซ็น/เวอร์ชันชน (คุกกี้และข้อมูลล็อกอินเดิมของแพ็กเกจนั้นจะถูกลบ)
+                </p>
+              )}
+            </div>
+
+            {apkStatusText && (
+              <div className="rounded-xl border border-[#4ADE80]/35 bg-[#4ADE80]/10 px-3 py-2 text-[12px] text-[#FFF8E7]">
+                {apkStatusText}
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowApkInstaller(false)}
+                className="px-4 py-2 rounded-xl text-[13px] text-[#A68974] hover:text-[#FFF8E7] cursor-pointer"
+              >
+                ปิด
+              </button>
+              <button
+                type="button"
+                disabled={!apkUrlInput.trim()}
+                onClick={() => {
+                  const trimmed = apkUrlInput.trim();
+                  if (!/^https?:\/\/\S+/i.test(trimmed)) {
+                    const err = 'ลิงก์ไม่ถูกต้อง (รองรับเฉพาะ http:// หรือ https://)';
+                    setApkStatusText(err);
+                    showToast(err);
+                    return;
+                  }
+                  const msg = `พรีวิว: ดาวน์โหลดจากลิงก์และติดตั้งผ่าน Root${apkUninstallFirst ? ' • ลบตัวเก่าก่อนลงใหม่' : ''}${apkStopAndRescan ? ' • ปิดและสแกนใหม่หลังติดตั้ง' : ''}`;
+                  setApkStatusText(msg);
+                  addLog('APK', msg);
+                  showToast('พรีวิว: บันทึกคำสั่งโหลดแล้ว (ติดตั้งจริงบนแอป Android)');
+                }}
+                className="px-4 py-2 rounded-xl text-[13px] font-bold bg-[#E09145] text-[#160D09] disabled:opacity-40 cursor-pointer"
+              >
+                โหลดและติดตั้ง
               </button>
             </div>
           </div>

@@ -1,11 +1,13 @@
 package com.example.service
 
+import android.graphics.Bitmap
 import com.example.data.CloneAccount
+import com.example.data.CloneResourceMetrics
 import com.example.data.CloneRuntimeState
 import com.example.data.CloneStatus
 import com.example.data.HeartbeatPayload
-import com.example.data.KeyRequest
 import com.example.data.RejoinEventLog
+import com.example.data.SystemStatsSnapshot
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -21,6 +23,9 @@ object WatchdogRuntimeHub {
 
     private val _isWatchdogRunning = MutableStateFlow(false)
     val isWatchdogRunning: StateFlow<Boolean> = _isWatchdogRunning.asStateFlow()
+
+    private val _isOpenOnlyRunning = MutableStateFlow(false)
+    val isOpenOnlyRunning: StateFlow<Boolean> = _isOpenOnlyRunning.asStateFlow()
 
     private val _isServerRunning = MutableStateFlow(false)
     val isServerRunning: StateFlow<Boolean> = _isServerRunning.asStateFlow()
@@ -55,13 +60,39 @@ object WatchdogRuntimeHub {
     private val _syncStatusText = MutableStateFlow("")
     val syncStatusText: StateFlow<String> = _syncStatusText.asStateFlow()
 
-    private val _keyRequests = MutableStateFlow<List<KeyRequest>>(emptyList())
-    val keyRequests: StateFlow<List<KeyRequest>> = _keyRequests.asStateFlow()
+    private val _systemStats = MutableStateFlow(SystemStatsSnapshot())
+    val systemStats: StateFlow<SystemStatsSnapshot> = _systemStats.asStateFlow()
 
-    private val sentKeyLinks = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val _cloneMetrics = MutableStateFlow<Map<String, CloneResourceMetrics>>(emptyMap())
+    val cloneMetrics: StateFlow<Map<String, CloneResourceMetrics>> = _cloneMetrics.asStateFlow()
+
+    private val _manuallyStoppedPackages = MutableStateFlow<Set<String>>(emptySet())
+    val manuallyStoppedPackages: StateFlow<Set<String>> = _manuallyStoppedPackages.asStateFlow()
+
+    private val _screenThumbnails = MutableStateFlow<Map<String, Bitmap>>(emptyMap())
+    val screenThumbnails: StateFlow<Map<String, Bitmap>> = _screenThumbnails.asStateFlow()
+
+    private val _thumbnailTimestamps = MutableStateFlow<Map<String, Long>>(emptyMap())
+    val thumbnailTimestamps: StateFlow<Map<String, Long>> = _thumbnailTimestamps.asStateFlow()
+
+    private val _virtualDisplayIds = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val virtualDisplayIds: StateFlow<Map<String, Int>> = _virtualDisplayIds.asStateFlow()
+
+    private val _virtualDisplayStatus = MutableStateFlow("")
+    val virtualDisplayStatus: StateFlow<String> = _virtualDisplayStatus.asStateFlow()
+
+    private val _isAppInForeground = MutableStateFlow(true)
+    val isAppInForeground: StateFlow<Boolean> = _isAppInForeground.asStateFlow()
+
+    private val _isPreviewPaused = MutableStateFlow(false)
+    val isPreviewPaused: StateFlow<Boolean> = _isPreviewPaused.asStateFlow()
 
     fun setWatchdogRunning(running: Boolean) {
         _isWatchdogRunning.value = running
+    }
+
+    fun setOpenOnlyRunning(running: Boolean) {
+        _isOpenOnlyRunning.value = running
     }
 
     fun setServerRunning(running: Boolean) {
@@ -92,18 +123,72 @@ object WatchdogRuntimeHub {
         _syncStatusText.value = text
     }
 
-    fun setKeyRequests(requests: List<KeyRequest>) {
-        _keyRequests.value = requests
+    fun setSystemStats(snapshot: SystemStatsSnapshot) {
+        _systemStats.value = snapshot
     }
 
-    fun recordSentKeyLink(packageName: String, link: String) {
-        if (link.isNotBlank()) sentKeyLinks[packageName] = link
+    fun setCloneMetrics(metrics: Map<String, CloneResourceMetrics>) {
+        _cloneMetrics.value = metrics
     }
 
-    fun getSentKeyLink(packageName: String): String = sentKeyLinks[packageName].orEmpty()
+    fun markManuallyStopped(packageName: String) {
+        _manuallyStoppedPackages.update { it + packageName }
+    }
 
-    fun clearSentKeyLink(packageName: String) {
-        sentKeyLinks.remove(packageName)
+    fun clearManuallyStopped(packageName: String) {
+        _manuallyStoppedPackages.update { it - packageName }
+    }
+
+    fun clearAllManuallyStopped() {
+        _manuallyStoppedPackages.value = emptySet()
+    }
+
+    fun updateScreenThumbnails(captured: Map<String, Bitmap>, timestampMs: Long = System.currentTimeMillis()) {
+        if (captured.isEmpty()) return
+        _screenThumbnails.update { current -> current + captured }
+        _thumbnailTimestamps.update { current ->
+            val updated = current.toMutableMap()
+            captured.keys.forEach { pkg -> updated[pkg] = timestampMs }
+            updated
+        }
+    }
+
+    fun setVirtualDisplayId(packageName: String, displayId: Int) {
+        _virtualDisplayIds.update { it + (packageName to displayId) }
+    }
+
+    fun removeVirtualDisplayId(packageName: String) {
+        _virtualDisplayIds.update { it - packageName }
+    }
+
+    fun clearVirtualDisplayIds() {
+        _virtualDisplayIds.value = emptyMap()
+    }
+
+    fun replaceVirtualDisplayIds(ids: Map<String, Int>) {
+        _virtualDisplayIds.value = ids
+    }
+
+    fun setVirtualDisplayStatus(status: String) {
+        _virtualDisplayStatus.value = status
+    }
+
+    fun setAppInForeground(inForeground: Boolean) {
+        _isAppInForeground.value = inForeground
+    }
+
+    fun setPreviewPaused(paused: Boolean) {
+        _isPreviewPaused.value = paused
+    }
+
+    fun removeScreenThumbnail(packageName: String) {
+        _screenThumbnails.update { it - packageName }
+        _thumbnailTimestamps.update { it - packageName }
+    }
+
+    fun clearScreenThumbnails() {
+        _screenThumbnails.value = emptyMap()
+        _thumbnailTimestamps.value = emptyMap()
     }
 
     fun updateActiveCheck(label: String, timeMs: Long = System.currentTimeMillis()) {
@@ -266,5 +351,10 @@ object WatchdogRuntimeHub {
 
     fun removePackage(packageName: String) {
         _runtimeStates.update { it - packageName }
+        _cloneMetrics.update { it - packageName }
+        _manuallyStoppedPackages.update { it - packageName }
+        _screenThumbnails.update { it - packageName }
+        _thumbnailTimestamps.update { it - packageName }
+        _virtualDisplayIds.update { it - packageName }
     }
 }

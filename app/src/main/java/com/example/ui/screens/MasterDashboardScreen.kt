@@ -1,7 +1,5 @@
 package com.example.ui.screens
 
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -25,19 +23,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
-import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Inventory2
-import androidx.compose.material.icons.rounded.Key
-import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material.icons.rounded.Stop
@@ -47,8 +39,6 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -66,13 +56,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.CloneStatus
-import com.example.data.KeyRequest
 import com.example.data.VaultAccountEntry
 import com.example.data.VaultCategory
 import com.example.data.WatchdogSettings
@@ -109,7 +97,6 @@ fun MasterDashboardScreen(
     settings: WatchdogSettings,
     workers: List<WorkerStatusSnapshot>,
     vaultEntries: List<VaultAccountEntry>,
-    keyRequests: List<KeyRequest> = emptyList(),
     syncStatusText: String,
     nowMs: Long,
     isBusy: Boolean,
@@ -123,16 +110,11 @@ fun MasterDashboardScreen(
     onRemoteStopAll: (String, String) -> Unit,
     onDeleteWorker: (String, String) -> Unit = { _, _ -> },
     onFulfillWorkerRequest: (WorkerStatusSnapshot) -> Unit,
-    onSendKeyReply: (KeyRequest, String) -> Unit = { _, _ -> },
-    onCopyKeyLink: (String) -> Unit = {},
-    onKeyLinkOpenError: (String) -> Unit = {},
-    onDismissKeyRequest: (KeyRequest) -> Unit = {},
     onAutoSendChange: (Boolean) -> Unit,
     onGoToSettings: () -> Unit,
     onGoToVault: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
     val farmingEntries = remember(vaultEntries) {
         vaultEntries.filter { it.category == VaultCategory.FARMING }
     }
@@ -141,9 +123,6 @@ fun MasterDashboardScreen(
     }
     val verifyEntries = remember(vaultEntries) {
         vaultEntries.filter { it.category == VaultCategory.NEED_VERIFY }
-    }
-    val invalidEntries = remember(vaultEntries) {
-        vaultEntries.filter { it.category == VaultCategory.INVALID }
     }
     val onlineWorkers = remember(workers, nowMs) {
         workers.filter { (nowMs - it.updatedAtMs) < 5 * 60_000L }
@@ -156,9 +135,6 @@ fun MasterDashboardScreen(
         if (onlineWorkers.isNotEmpty()) workerActive else farmingEntries.size
     }
     val totalFreeSlots = remember(onlineWorkers) { onlineWorkers.sumOf { it.freeSlots } }
-    val linkedKeyRequests = remember(keyRequests) {
-        keyRequests.filter { it.keyLink.isNotBlank() }
-    }
     var pendingLogoutAllTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
     var overrideAllRunning by rememberSaveable { mutableStateOf<Boolean?>(null) }
     LaunchedEffect(totalActiveSlots) {
@@ -313,50 +289,33 @@ fun MasterDashboardScreen(
                         }
                     }
 
-                    Column(
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable(onClick = onGoToVault),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = "สถานะคุกกี้ (รวม ${vaultEntries.size} ใบ)",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                            color = TextSecondary
+                        MasterMetricPill(
+                            label = "จอว่าง",
+                            value = "$totalFreeSlots",
+                            accent = CyanSecondary,
+                            bg = CyanContainer,
+                            modifier = Modifier.weight(1f)
                         )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            MasterMetricPill(
-                                label = "พร้อมส่ง",
-                                value = "${readyEntries.size}",
-                                accent = EmeraldPrimary,
-                                bg = EmeraldContainer,
-                                modifier = Modifier.weight(1f)
-                            )
-                            MasterMetricPill(
-                                label = "ใช้อยู่",
-                                value = "${farmingEntries.size}",
-                                accent = CyanSecondary,
-                                bg = CyanContainer,
-                                modifier = Modifier.weight(1f)
-                            )
-                            MasterMetricPill(
-                                label = "ติดยืนยัน",
-                                value = "${verifyEntries.size}",
-                                accent = AmberWarning,
-                                bg = AmberContainer,
-                                modifier = Modifier.weight(1f)
-                            )
-                            MasterMetricPill(
-                                label = "เสีย",
-                                value = "${invalidEntries.size}",
-                                accent = CrimsonError,
-                                bg = CrimsonContainer,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
+                        MasterMetricPill(
+                            label = "ฟาร์มอยู่",
+                            value = "$totalActiveSlots",
+                            accent = EmeraldPrimary,
+                            bg = EmeraldContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        MasterMetricPill(
+                            label = "ติดยืนยัน",
+                            value = "${verifyEntries.size}",
+                            accent = AmberWarning,
+                            bg = AmberContainer,
+                            modifier = Modifier.weight(1f)
+                        )
                     }
 
                     // Primary Action: Deploy All Free Slots
@@ -512,70 +471,6 @@ fun MasterDashboardScreen(
                             Icon(Icons.Rounded.RocketLaunch, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("ส่งเข้าจอว่างทีละจอ (Deploy 1 จอ)", maxLines = 1)
-                        }
-                    }
-                }
-            }
-        }
-
-        // Incoming Delta Key Relay Requests from Cloud Workers (only when link is ready)
-        if (linkedKeyRequests.isNotEmpty()) {
-            item(key = "key_requests_section") {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .widthIn(max = 600.dp)
-                        .padding(horizontal = 16.dp, vertical = 6.dp)
-                ) {
-                    SundaeCard(borderColor = AmberWarning.copy(alpha = 0.55f)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Key,
-                                contentDescription = null,
-                                tint = AmberWarning,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Text(
-                                text = "คำขอคีย์ตัวรัน (${linkedKeyRequests.size})",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = AmberWarning
-                            )
-                        }
-                        Text(
-                            text = "เปิดลิงก์ไปรับคีย์จากเครื่องนี้ แล้ววางคีย์ส่งกลับให้เครื่องคลาวด์เขียนลงไฟล์ license / delta_key เองอัตโนมัติ",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary
-                        )
-                        linkedKeyRequests.forEach { req ->
-                            KeyRequestItemCard(
-                                request = req,
-                                isBusy = isBusy,
-                                onCopyLink = { onCopyKeyLink(req.keyLink) },
-                                onOpenLink = { url ->
-                                    val cleanUrl = url.trim()
-                                    val opened = runCatching {
-                                        val uri = Uri.parse(cleanUrl)
-                                        val scheme = uri.scheme?.lowercase()
-                                        if (scheme == "http" || scheme == "https") {
-                                            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
-                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                            }
-                                            context.startActivity(intent)
-                                            true
-                                        } else {
-                                            false
-                                        }
-                                    }.getOrDefault(false)
-                                    if (!opened) {
-                                        onKeyLinkOpenError("เปิดลิงก์ไม่สำเร็จ — กดปุ่มคัดลอกลิงก์แล้วนำไปวางในเบราว์เซอร์แทน")
-                                    }
-                                },
-                                onSendReply = { keyValue -> onSendKeyReply(req, keyValue) },
-                                onDismiss = { onDismissKeyRequest(req) }
-                            )
                         }
                     }
                 }
@@ -821,7 +716,6 @@ private fun CloudWorkerCard(
                 worker.slotStatuses.forEach { slot ->
                     val (label, color, bg) = when (slot.status) {
                         CloneStatus.IN_GAME.name -> Triple("ฟาร์ม", EmeraldPrimary, EmeraldContainer)
-                        CloneStatus.KEY_REQUIRED.name -> Triple("ติดคีย์", AmberWarning, AmberContainer)
                         CloneStatus.WAITING.name -> Triple("กำลังเปิด", AmberWarning, AmberContainer)
                         CloneStatus.NEED_VERIFY.name -> Triple("ติดยืนยัน", CrimsonError, CrimsonContainer)
                         else -> Triple("ว่าง", TextMuted, BgObsidian.copy(alpha = 0.55f))
@@ -854,7 +748,6 @@ private fun CloudWorkerCard(
             // Remote Logout buttons for active slots
             val activeSlots = worker.slotStatuses.filter {
                 it.status == CloneStatus.IN_GAME.name ||
-                    it.status == CloneStatus.KEY_REQUIRED.name ||
                     it.status == CloneStatus.WAITING.name
             }
             if (activeSlots.isNotEmpty()) {
@@ -878,10 +771,9 @@ private fun CloudWorkerCard(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    text = "${slot.username.ifBlank { slot.packageName.substringAfterLast('.') }} • " +
-                                        if (slot.status == CloneStatus.KEY_REQUIRED.name) "ติดคีย์ตัวรัน" else "กำลังรัน",
+                                    text = "${slot.username.ifBlank { slot.packageName.substringAfterLast('.') }} • กำลังรัน",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = if (slot.status == CloneStatus.KEY_REQUIRED.name) AmberWarning else TextPrimary,
+                                    color = TextPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
@@ -942,175 +834,3 @@ private fun CloudWorkerCard(
     }
 }
 
-@Composable
-private fun KeyRequestItemCard(
-    request: KeyRequest,
-    isBusy: Boolean,
-    onCopyLink: () -> Unit,
-    onOpenLink: (String) -> Unit,
-    onSendReply: (String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    var keyDraft by remember(request.id) { mutableStateOf("") }
-    val isSent = request.keyStatus == KeyRequest.STATUS_KEY_SENT
-    val shortPath = request.keyFilePath.substringAfter("/files/", missingDelimiterValue = request.keyFilePath)
-
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = BgObsidian.copy(alpha = 0.6f),
-        border = BorderStroke(
-            1.dp,
-            if (isSent) EmeraldPrimary.copy(alpha = 0.45f) else AmberWarning.copy(alpha = 0.4f)
-        ),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = "${request.deviceName} • ${request.displayLabel.ifBlank { request.packageName }}",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                        color = TextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = when {
-                            request.packageName == KeyRequest.PACKAGE_ALL -> "ใช้ร่วมกันทุกจอบนเครื่องนี้"
-                            shortPath.isNotBlank() -> "ไฟล์: $shortPath"
-                            else -> request.packageName
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TextMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.size(32.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "ปิดคำขอ",
-                        tint = TextMuted,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-
-            if (request.keyLink.isNotBlank()) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = BgObsidian,
-                    border = BorderStroke(1.dp, WaffleBorder.copy(alpha = 0.25f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    SelectionContainer {
-                        Text(
-                            text = request.keyLink,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = CyanSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
-                        )
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FilledTonalButton(
-                        onClick = onCopyLink,
-                        shape = RoundedCornerShape(50),
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = AmberContainer,
-                            contentColor = AmberWarning
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(44.dp)
-                            .testTag("master_copy_key_link_${request.id}")
-                    ) {
-                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("คัดลอกลิงก์", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    FilledTonalButton(
-                        onClick = { onOpenLink(request.keyLink) },
-                        shape = RoundedCornerShape(50),
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = CyanContainer,
-                            contentColor = CyanSecondary
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(44.dp)
-                            .testTag("master_open_key_link_${request.id}")
-                    ) {
-                        Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("เปิดลิงก์", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-            } else {
-                Text(
-                    text = "ยังไม่มีลิงก์ — กด 'ส่งลิงก์คีย์ให้ Master' บนจอเครื่องรอง หรือวางคีย์ที่ได้ด้านล่างเลย",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = AmberWarning
-                )
-            }
-
-            if (isSent) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = EmeraldContainer,
-                    border = BorderStroke(1.dp, EmeraldPrimary.copy(alpha = 0.45f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "✓ ส่งคีย์กลับไปแล้ว รอเครื่องคลาวด์เขียนลงไฟล์และเปิดจอใหม่",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = EmeraldPrimary,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
-                    )
-                }
-            } else {
-                OutlinedTextField(
-                    value = keyDraft,
-                    onValueChange = { keyDraft = it },
-                    placeholder = { Text("วางคีย์ Delta ที่นี่...", color = TextMuted) },
-                    singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = CaramelLight,
-                        unfocusedBorderColor = WaffleBorder.copy(alpha = 0.4f),
-                        focusedTextColor = TextPrimary,
-                        unfocusedTextColor = TextPrimary,
-                        focusedContainerColor = BgObsidian,
-                        unfocusedContainerColor = BgObsidian
-                    ),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                CaramelPillButton(
-                    text = "ส่งคีย์กลับไปใส่ให้",
-                    icon = Icons.AutoMirrored.Rounded.Send,
-                    enabled = !isBusy && keyDraft.trim().length >= 4,
-                    onClick = { onSendReply(keyDraft) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(46.dp)
-                        .testTag("master_send_key_${request.id}")
-                )
-            }
-        }
-    }
-}

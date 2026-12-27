@@ -38,10 +38,12 @@ class AppPreferencesRepository(private val context: Context) {
         val SAF_TREE_URIS = stringPreferencesKey("saf_tree_uris_json")
         val ENABLE_OVERLAY = booleanPreferencesKey("enable_overlay")
         val AUTO_TILE_WINDOWS = booleanPreferencesKey("auto_tile_windows")
+        val USE_VIRTUAL_DISPLAYS = booleanPreferencesKey("use_virtual_displays")
         val AUTO_LOW_GRAPHICS = booleanPreferencesKey("auto_low_graphics")
         val AUTO_MUTE_AUDIO = booleanPreferencesKey("auto_mute_audio")
         val ULTRA_LOW_MODE = booleanPreferencesKey("ultra_low_mode")
         val OPT_DISABLE_3D_RENDER = booleanPreferencesKey("opt_disable_3d_render")
+        val VIRTUAL_DISPLAY_RESOLUTION = stringPreferencesKey("virtual_display_resolution")
         val OPT_FPS_CAP_ENABLED = booleanPreferencesKey("opt_fps_cap_enabled")
         val OPT_FPS_CAP_VALUE = intPreferencesKey("opt_fps_cap_value")
         val OPT_POTATO_MODE = booleanPreferencesKey("opt_potato_mode")
@@ -71,8 +73,10 @@ class AppPreferencesRepository(private val context: Context) {
         val LAST_APPLIED_REMOTE_CONFIG_MS = longPreferencesKey("last_applied_remote_config_ms")
         val CLONE_ACCOUNTS = stringPreferencesKey("clone_accounts_json")
         val VAULT_ENTRIES = stringPreferencesKey("vault_entries_json")
+        val CLOUD_VAULT_ENTRIES = stringPreferencesKey("cloud_vault_entries_json")
         val CLONE_ACCOUNTS_BACKUP = stringPreferencesKey("clone_accounts_json_corrupt_backup")
         val VAULT_ENTRIES_BACKUP = stringPreferencesKey("vault_entries_json_corrupt_backup")
+        val CLOUD_VAULT_ENTRIES_BACKUP = stringPreferencesKey("cloud_vault_entries_json_corrupt_backup")
     }
 
     val settingsFlow: Flow<WatchdogSettings> = context.iceCreamDataStore.data.map { prefs ->
@@ -85,6 +89,10 @@ class AppPreferencesRepository(private val context: Context) {
 
     val vaultEntriesFlow: Flow<List<VaultAccountEntry>> = context.iceCreamDataStore.data.map { prefs ->
         parseVaultEntries(prefs[Keys.VAULT_ENTRIES])
+    }
+
+    val cloudVaultEntriesFlow: Flow<List<VaultAccountEntry>> = context.iceCreamDataStore.data.map { prefs ->
+        parseVaultEntries(prefs[Keys.CLOUD_VAULT_ENTRIES])
     }
 
     private fun buildStableDeviceId(): String {
@@ -142,6 +150,13 @@ class AppPreferencesRepository(private val context: Context) {
                     prefs[Keys.VAULT_ENTRIES] = encodeVaultEntries(parsed)
                 }
             }
+            val rawCloudVault = prefs[Keys.CLOUD_VAULT_ENTRIES]
+            if (!rawCloudVault.isNullOrBlank()) {
+                val parsed = parseVaultEntriesOrNull(rawCloudVault)
+                if (parsed != null && !rawCloudVault.contains("loc:v1:")) {
+                    prefs[Keys.CLOUD_VAULT_ENTRIES] = encodeVaultEntries(parsed)
+                }
+            }
         }
     }
 
@@ -158,6 +173,8 @@ class AppPreferencesRepository(private val context: Context) {
             prefs[Keys.SAF_TREE_URIS] = encodeStringList(updated.safTreeUris.distinct())
             prefs[Keys.ENABLE_OVERLAY] = updated.enableOverlay
             prefs[Keys.AUTO_TILE_WINDOWS] = updated.autoTileWindows
+            prefs[Keys.USE_VIRTUAL_DISPLAYS] = updated.useVirtualDisplays
+            prefs[Keys.VIRTUAL_DISPLAY_RESOLUTION] = updated.virtualDisplayResolution.key
             prefs[Keys.AUTO_LOW_GRAPHICS] = updated.autoLowGraphics
             prefs[Keys.AUTO_MUTE_AUDIO] = updated.autoMuteAudio
             prefs[Keys.ULTRA_LOW_MODE] = updated.ultraLowMode
@@ -225,6 +242,20 @@ class AppPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun updateCloudVaultEntries(transform: (List<VaultAccountEntry>) -> List<VaultAccountEntry>) {
+        context.iceCreamDataStore.edit { prefs ->
+            val raw = prefs[Keys.CLOUD_VAULT_ENTRIES]
+            val parsed = parseVaultEntriesOrNull(raw)
+            if (parsed == null && !raw.isNullOrBlank()) {
+                prefs[Keys.CLOUD_VAULT_ENTRIES_BACKUP] = raw
+                return@edit
+            }
+            val current = parsed.orEmpty()
+            val updated = transform(current)
+            prefs[Keys.CLOUD_VAULT_ENTRIES] = encodeVaultEntries(updated)
+        }
+    }
+
     suspend fun replaceVaultEntries(entries: List<VaultAccountEntry>) {
         context.iceCreamDataStore.edit { prefs ->
             val raw = prefs[Keys.VAULT_ENTRIES]
@@ -257,6 +288,21 @@ class AppPreferencesRepository(private val context: Context) {
             current.map { acc ->
                 if (acc.packageName == packageName) {
                     acc.copy(activeVaultEntryId = entryId, savedCookie = cookie.trim())
+                } else acc
+            }
+        }
+    }
+
+    suspend fun clearAccountSessionAfterLogout(packageName: String) {
+        updateAccounts { current ->
+            current.map { acc ->
+                if (acc.packageName == packageName) {
+                    acc.copy(
+                        activeVaultEntryId = "",
+                        savedCookie = "",
+                        robloxUsername = "",
+                        robloxUserId = ""
+                    )
                 } else acc
             }
         }
@@ -303,28 +349,30 @@ class AppPreferencesRepository(private val context: Context) {
             customAutoexecPaths = parseStringList(prefs[Keys.CUSTOM_AUTOEXEC_PATHS]),
             safTreeUris = parseStringList(prefs[Keys.SAF_TREE_URIS]),
             copyFormat = CookieCopyFormat.fromKey(prefs[Keys.COPY_FORMAT]),
-            enableOverlay = prefs[Keys.ENABLE_OVERLAY] ?: true,
+            enableOverlay = prefs[Keys.ENABLE_OVERLAY] ?: false,
             autoTileWindows = prefs[Keys.AUTO_TILE_WINDOWS] ?: true,
+            useVirtualDisplays = prefs[Keys.USE_VIRTUAL_DISPLAYS] ?: true,
+            virtualDisplayResolution = VirtualDisplayResolution.fromKey(prefs[Keys.VIRTUAL_DISPLAY_RESOLUTION]),
             autoLowGraphics = prefs[Keys.AUTO_LOW_GRAPHICS] ?: true,
             autoMuteAudio = prefs[Keys.AUTO_MUTE_AUDIO] ?: true,
-            ultraLowMode = prefs[Keys.ULTRA_LOW_MODE] ?: true,
-            optDisable3dRender = prefs[Keys.OPT_DISABLE_3D_RENDER] ?: true,
-            optFpsCapEnabled = prefs[Keys.OPT_FPS_CAP_ENABLED] ?: true,
-            optFpsCapValue = (prefs[Keys.OPT_FPS_CAP_VALUE] ?: 5).coerceIn(1, 240),
-            optPotatoMode = prefs[Keys.OPT_POTATO_MODE] ?: true,
-            optPeriodicGc = prefs[Keys.OPT_PERIODIC_GC] ?: true,
-            optClearCache = prefs[Keys.OPT_CLEAR_CACHE] ?: true,
-            optDisableAnimations = prefs[Keys.OPT_DISABLE_ANIMATIONS] ?: true,
+            ultraLowMode = prefs[Keys.ULTRA_LOW_MODE] ?: false,
+            optDisable3dRender = prefs[Keys.OPT_DISABLE_3D_RENDER] ?: false,
+            optFpsCapEnabled = prefs[Keys.OPT_FPS_CAP_ENABLED] ?: false,
+            optFpsCapValue = (prefs[Keys.OPT_FPS_CAP_VALUE] ?: 15).coerceIn(1, 240),
+            optPotatoMode = prefs[Keys.OPT_POTATO_MODE] ?: false,
+            optPeriodicGc = prefs[Keys.OPT_PERIODIC_GC] ?: false,
+            optClearCache = prefs[Keys.OPT_CLEAR_CACHE] ?: false,
+            optDisableAnimations = prefs[Keys.OPT_DISABLE_ANIMATIONS] ?: false,
             optScaleDisplay = prefs[Keys.OPT_SCALE_DISPLAY] ?: false,
             optDisplayDpi = (prefs[Keys.OPT_DISPLAY_DPI] ?: 400).coerceIn(240, 1000),
-            optLightWatchdog = prefs[Keys.OPT_LIGHT_WATCHDOG] ?: true,
-            optStripTexturesAndClothing = prefs[Keys.OPT_STRIP_TEXTURES] ?: true,
-            optStripWorldLighting = prefs[Keys.OPT_STRIP_WORLD] ?: true,
-            optDisableOverlayPulse = prefs[Keys.OPT_DISABLE_OVERLAY_PULSE] ?: true,
-            optSlowOverlayStats = prefs[Keys.OPT_SLOW_OVERLAY_STATS] ?: true,
-            optSlowHeartbeat = prefs[Keys.OPT_SLOW_HEARTBEAT] ?: true,
-            optLockRefreshRate = prefs[Keys.OPT_LOCK_REFRESH_RATE] ?: true,
-            optHideCoreGuiAndReassert3d = prefs[Keys.OPT_HIDE_COREGUI_REASSERT_3D] ?: true,
+            optLightWatchdog = prefs[Keys.OPT_LIGHT_WATCHDOG] ?: false,
+            optStripTexturesAndClothing = prefs[Keys.OPT_STRIP_TEXTURES] ?: false,
+            optStripWorldLighting = prefs[Keys.OPT_STRIP_WORLD] ?: false,
+            optDisableOverlayPulse = prefs[Keys.OPT_DISABLE_OVERLAY_PULSE] ?: false,
+            optSlowOverlayStats = prefs[Keys.OPT_SLOW_OVERLAY_STATS] ?: false,
+            optSlowHeartbeat = prefs[Keys.OPT_SLOW_HEARTBEAT] ?: false,
+            optLockRefreshRate = prefs[Keys.OPT_LOCK_REFRESH_RATE] ?: false,
+            optHideCoreGuiAndReassert3d = prefs[Keys.OPT_HIDE_COREGUI_REASSERT_3D] ?: false,
             customUserScript = prefs[Keys.CUSTOM_USER_SCRIPT] ?: "",
             deviceMode = DeviceMode.fromKey(prefs[Keys.DEVICE_MODE]),
             syncPasscode = CryptoVault.decryptLocal(prefs[Keys.SYNC_PASSCODE] ?: ""),

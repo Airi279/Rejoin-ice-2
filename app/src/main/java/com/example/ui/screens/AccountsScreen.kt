@@ -125,6 +125,7 @@ fun AccountsScreen(
     onCopyVaultIdPass: (VaultAccountEntry) -> Unit,
     onMoveVaultCategory: (VaultAccountEntry, VaultCategory) -> Unit,
     onDeleteVaultEntry: (VaultAccountEntry) -> Unit,
+    onClearVaultCategory: ((VaultCategory) -> Unit)? = null,
     onDeployVaultEntry: (VaultAccountEntry) -> Unit,
     onRemoteLogoutVaultEntry: (VaultAccountEntry) -> Unit,
     onSyncVaultNow: () -> Unit,
@@ -335,7 +336,7 @@ fun AccountsScreen(
                         item(key = "vault_4_categories") {
                             VaultCookieCard(
                                 entries = vaultEntries,
-                                isSyncConfigured = isSyncConfigured,
+                                isSyncConfigured = false,
                                 hasFreeWorkerSlot = hasFreeWorkerSlot,
                                 isBusy = isBusy,
                                 onAddBulkEntries = onAddVaultBulk,
@@ -343,9 +344,13 @@ fun AccountsScreen(
                                 onCopyIdPass = onCopyVaultIdPass,
                                 onMoveCategory = onMoveVaultCategory,
                                 onDeleteEntry = onDeleteVaultEntry,
+                                onClearCategory = onClearVaultCategory,
                                 onDeployToFreeSlot = onDeployVaultEntry,
                                 onRemoteLogout = onRemoteLogoutVaultEntry,
-                                onSyncNow = onSyncVaultNow
+                                onSyncNow = onSyncVaultNow,
+                                headerTitle = "คลังคุกกี้เครื่องคลาวด์",
+                                subtitleOverride = "ทั้งหมด ${vaultEntries.size} ไอดี • แยกจาก Master (เก็บเฉพาะเครื่องนี้)",
+                                showSyncButton = false
                             )
                         }
                     }
@@ -705,7 +710,7 @@ private fun CookieLoginAndSaveDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("เปิดเกมทันทีหลัง Inject", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                    Text("รี 1 ครั้งแล้วเข้าเกมใหม่ (เฉพาะคุกกี้ใหม่)", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                     Switch(
                         checked = launchAfter,
                         onCheckedChange = { launchAfter = it },

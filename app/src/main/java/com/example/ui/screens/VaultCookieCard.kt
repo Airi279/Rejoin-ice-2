@@ -107,6 +107,9 @@ fun VaultCookieCard(
     onRemoteLogout: (VaultAccountEntry) -> Unit,
     onSyncNow: () -> Unit,
     onClearCategory: ((VaultCategory) -> Unit)? = null,
+    headerTitle: String = "เพิ่มคุกกี้ไอดี",
+    subtitleOverride: String? = null,
+    showSyncButton: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     var selectedCategory by rememberSaveable { mutableStateOf(VaultCategory.READY) }
@@ -139,22 +142,22 @@ fun VaultCookieCard(
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "เพิ่มคุกกี้ไอดี",
+                        text = headerTitle,
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = TextPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = if (isSyncConfigured) "ทั้งหมด ${entries.size} ไอดี • ซิงก์กับห้องส่วนตัวแล้ว"
+                        text = subtitleOverride ?: if (isSyncConfigured) "ทั้งหมด ${entries.size} ไอดี • ซิงก์กับห้องส่วนตัวแล้ว"
                         else "ทั้งหมด ${entries.size} ไอดี • เก็บในเครื่อง",
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (isSyncConfigured) EmeraldPrimary else TextMuted,
+                        color = if (showSyncButton && isSyncConfigured) EmeraldPrimary else TextMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                if (isSyncConfigured) {
+                if (showSyncButton && isSyncConfigured) {
                     IconButton(
                         onClick = onSyncNow,
                         enabled = !isBusy,

@@ -43,6 +43,11 @@ object CookieValidator {
     private const val INVALID_TTL_MS = 45_000L
     private const val UNKNOWN_TTL_MS = 30_000L
 
+    private const val USER_INFO_ENDPOINT_PREFIX = "https://users.roblox.com/v1/users/"
+    private const val ECONOMY_ENDPOINT_PREFIX = "https://economy.roblox.com/v1/users/"
+    private const val DEFAULT_RATE_LIMIT_BACKOFF_MS = 30_000L
+    private const val MAX_RATE_LIMIT_BACKOFF_MS = 180_000L
+
     private data class CachedCookieRead(
         val cookie: String?,
         val readAtMs: Long
@@ -57,6 +62,9 @@ object CookieValidator {
     private val dbCookieCache = ConcurrentHashMap<String, CachedCookieRead>()
     private val validationCache = ConcurrentHashMap<String, CachedValidation>()
     private val consecutive401Counts = ConcurrentHashMap<String, Int>()
+    private val consecutiveRedirectCounts = ConcurrentHashMap<String, Int>()
+    @Volatile
+    private var globalRateLimitUntilMs: Long = 0L
 
     private val invalidBodyPatterns = listOf(
         Regex("""\bmoderated\b"""),
@@ -94,12 +102,26 @@ object CookieValidator {
         dbCookieCache.remove(packageName)
         validationCache.remove(packageName)
         consecutive401Counts.remove(packageName)
+        consecutiveRedirectCounts.remove(packageName)
     }
 
     fun invalidateAll() {
         dbCookieCache.clear()
         validationCache.clear()
         consecutive401Counts.clear()
+        consecutiveRedirectCounts.clear()
+        globalRateLimitUntilMs = 0L
+    }
+
+    private fun normalizeCookie(raw: String): String {
+        var c = raw.trim()
+        if (c.startsWith(".ROBLOSECURITY=", ignoreCase = true)) {
+            c = c.substringAfter("=").trim()
+        }
+        if ((c.startsWith("\"") && c.endsWith("\"")) || (c.startsWith("'") && c.endsWith("'"))) {
+            c = c.substring(1, c.length - 1).trim()
+        }
+        return c.replace(Regex("""\s+"""), "")
     }
 
     /**
@@ -153,7 +175,7 @@ object CookieValidator {
         rawCookie: String,
         forceRefresh: Boolean = false
     ): CookieValidationResult = withContext(Dispatchers.IO) {
-        val cleaned = rawCookie.trim().removePrefix(".ROBLOSECURITY=").trim()
+        val cleaned = normalizeCookie(rawCookie)
         if (cleaned.isBlank()) {
             return@withContext CookieValidationResult(
                 validity = CookieValidity.INVALID_OR_LOCKED,
@@ -171,8 +193,19 @@ object CookieValidator {
             }
         }
 
-        val result = queryRobloxAuthenticated(cleaned).let { raw ->
-            if (raw.validity == CookieValidity.INVALID_OR_LOCKED && raw.reason.startsWith("HTTP 401:")) {
+        val rateUntil = globalRateLimitUntilMs
+        if (!forceRefresh && now < rateUntil) {
+            val waitSec = ((rateUntil - now) / 1000L).coerceAtLeast(1L)
+            return@withContext CookieValidationResult(
+                validity = CookieValidity.UNKNOWN,
+                reason = "HTTP 429: พักเช็กคุกกี้ทั้งเครื่องชั่วคราวอีก ${waitSec}วิ (ไม่สลับ)"
+            )
+        }
+
+        val rawResult = queryRobloxAuthenticated(cleaned)
+        val result = when {
+            rawResult.validity == CookieValidity.INVALID_OR_LOCKED && rawResult.reason.startsWith("HTTP 401:") -> {
+                consecutiveRedirectCounts.remove(packageName)
                 val count = (consecutive401Counts[packageName] ?: 0) + 1
                 consecutive401Counts[packageName] = count
                 if (count < 2) {
@@ -181,11 +214,30 @@ object CookieValidator {
                         reason = "HTTP 401 (ครั้งที่ $count/2) — รอยืนยันซ้ำก่อนตีเป็นคุกกี้เสีย"
                     )
                 } else {
-                    raw
+                    rawResult
                 }
-            } else {
+            }
+            rawResult.validity == CookieValidity.INVALID_OR_LOCKED && rawResult.reason.startsWith("HTTP 30") -> {
                 consecutive401Counts.remove(packageName)
-                raw
+                val count = (consecutiveRedirectCounts[packageName] ?: 0) + 1
+                consecutiveRedirectCounts[packageName] = count
+                if (count < 2) {
+                    CookieValidationResult(
+                        validity = CookieValidity.UNKNOWN,
+                        reason = "${rawResult.reason.substringBefore(':')} (ครั้งที่ $count/2) — รอยืนยันซ้ำก่อนตีเป็นหลุดล็อกอิน"
+                    )
+                } else {
+                    rawResult
+                }
+            }
+            else -> {
+                consecutive401Counts.remove(packageName)
+                consecutiveRedirectCounts.remove(packageName)
+                if (rawResult.validity == CookieValidity.VALID && rawResult.userId.isNotBlank()) {
+                    checkAccountHealthFailOpen(cleaned, rawResult)
+                } else {
+                    rawResult
+                }
             }
         }
         val ttlMs = when (result.validity) {
@@ -282,10 +334,45 @@ object CookieValidator {
                     }
                 }
 
+                301, 302, 303, 307, 308 -> {
+                    val location = conn.getHeaderField("Location").orEmpty().lowercase()
+                    val isLoginRedirect = location.contains("/login") ||
+                        location.contains("/newlogin") ||
+                        location.contains("auth.roblox.com")
+                    val isVerifyRedirect = location.contains("challenge") ||
+                        location.contains("verify") ||
+                        location.contains("banned") ||
+                        location.contains("not-approved")
+                    when {
+                        isLoginRedirect -> CookieValidationResult(
+                            validity = CookieValidity.INVALID_OR_LOCKED,
+                            reason = "HTTP $code: ถูกส่งกลับหน้า Login (คุกกี้หมดอายุ/หลุดล็อกอิน)",
+                            isPermanentInvalid = true
+                        )
+                        isVerifyRedirect -> CookieValidationResult(
+                            validity = CookieValidity.INVALID_OR_LOCKED,
+                            reason = "HTTP $code: บัญชีติดหน้ายืนยันตัวตน/ระงับ",
+                            isPermanentInvalid = location.contains("banned") || location.contains("not-approved")
+                        )
+                        else -> CookieValidationResult(
+                            validity = CookieValidity.UNKNOWN,
+                            reason = "HTTP $code: Redirect ไม่ชัดเจน (พักไว้ไม่สลับ)"
+                        )
+                    }
+                }
+
                 429 -> {
+                    val retryAfterRaw = conn.getHeaderField("Retry-After")?.trim()
+                    val retrySec = retryAfterRaw?.toLongOrNull()
+                    val backoffMs = if (retrySec != null && retrySec > 0L) {
+                        (retrySec * 1000L).coerceIn(10_000L, MAX_RATE_LIMIT_BACKOFF_MS)
+                    } else {
+                        DEFAULT_RATE_LIMIT_BACKOFF_MS
+                    }
+                    globalRateLimitUntilMs = maxOf(globalRateLimitUntilMs, System.currentTimeMillis() + backoffMs)
                     CookieValidationResult(
                         validity = CookieValidity.UNKNOWN,
-                        reason = "HTTP 429: Roblox จำกัดความถี่ชั่วคราว (พักไว้ไม่สลับ)"
+                        reason = "HTTP 429: Roblox จำกัดความถี่ พักเช็กทั้งเครื่อง ${backoffMs / 1000L}วิ (ไม่สลับ)"
                     )
                 }
 
@@ -304,6 +391,98 @@ object CookieValidator {
         } finally {
             conn?.disconnect()
         }
+    }
+
+    /**
+     * Secondary fail-open checks after /authenticated returns 200:
+     * 1) users.roblox.com/v1/users/{id} -> isBanned flag
+     * 2) economy.roblox.com/v1/users/{id}/currency -> challenge / moderation 403 detection
+     * Any network error or 429 leaves the account VALID so we never falsely swap healthy cookies.
+     */
+    private fun checkAccountHealthFailOpen(
+        cookie: String,
+        baseResult: CookieValidationResult
+    ): CookieValidationResult {
+        val userId = baseResult.userId.trim()
+        if (userId.isBlank()) return baseResult
+
+        // 1) Check isBanned flag
+        var userConn: HttpURLConnection? = null
+        try {
+            userConn = (URL("$USER_INFO_ENDPOINT_PREFIX$userId").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
+                instanceFollowRedirects = false
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36")
+            }
+            if (userConn.responseCode == HttpURLConnection.HTTP_OK) {
+                val obj = runCatching { JSONObject(readStreamSafe(userConn.inputStream)) }.getOrNull()
+                if (obj?.optBoolean("isBanned", false) == true) {
+                    return baseResult.copy(
+                        validity = CookieValidity.INVALID_OR_LOCKED,
+                        reason = "บัญชีโดนแบน (isBanned=true)",
+                        isPermanentInvalid = true
+                    )
+                }
+            } else if (userConn.responseCode == 429) {
+                applyRateLimitHeader(userConn)
+                return baseResult
+            }
+        } catch (_: Exception) {
+            // Fail-open
+        } finally {
+            userConn?.disconnect()
+        }
+
+        // 2) Probe authenticated economy endpoint for silent moderation/challenge 403
+        var econConn: HttpURLConnection? = null
+        try {
+            econConn = (URL("$ECONOMY_ENDPOINT_PREFIX$userId/currency").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
+                instanceFollowRedirects = false
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36")
+                setRequestProperty("Cookie", ".ROBLOSECURITY=$cookie")
+            }
+            val code = econConn.responseCode
+            if (code == 429) {
+                applyRateLimitHeader(econConn)
+                return baseResult
+            }
+            if (code == HttpURLConnection.HTTP_FORBIDDEN) {
+                val hasChallengeHeader = !econConn.getHeaderField("rblx-challenge-id").isNullOrBlank() ||
+                    !econConn.getHeaderField("rblx-challenge-type").isNullOrBlank()
+                val lower = readStreamSafe(econConn.errorStream ?: econConn.inputStream).lowercase()
+                val isChallenge = hasChallengeHeader || challengeBodyPatterns.any { it.containsMatchIn(lower) }
+                val isBanned = bannedBodyPatterns.any { it.containsMatchIn(lower) }
+                if (isChallenge || isBanned) {
+                    return baseResult.copy(
+                        validity = CookieValidity.INVALID_OR_LOCKED,
+                        reason = if (isBanned) "บัญชีโดนแบน/ระงับ (Economy 403)" else "ติด Challenge/ยืนยันตัวตน (Economy 403)",
+                        isPermanentInvalid = isBanned && !isChallenge
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            // Fail-open
+        } finally {
+            econConn?.disconnect()
+        }
+        return baseResult
+    }
+
+    private fun applyRateLimitHeader(conn: HttpURLConnection) {
+        val retrySec = conn.getHeaderField("Retry-After")?.trim()?.toLongOrNull()
+        val backoffMs = if (retrySec != null && retrySec > 0L) {
+            (retrySec * 1000L).coerceIn(10_000L, MAX_RATE_LIMIT_BACKOFF_MS)
+        } else {
+            DEFAULT_RATE_LIMIT_BACKOFF_MS
+        }
+        globalRateLimitUntilMs = maxOf(globalRateLimitUntilMs, System.currentTimeMillis() + backoffMs)
     }
 
     private fun readStreamSafe(stream: java.io.InputStream?): String {

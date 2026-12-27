@@ -3,6 +3,8 @@ package com.example.system
 import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Point
 import android.graphics.Rect
 import android.os.Build
@@ -13,6 +15,7 @@ import com.example.data.CloneAccount
 import com.example.data.CookieBatchResult
 import com.example.data.CookieCopyFormat
 import com.example.data.CookieInjectResult
+import com.example.data.VirtualDisplayResolution
 import com.example.data.WindowTileResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -46,7 +49,7 @@ object RootHelper {
         "/data/data/$packageName/WebView/Default/Cookies"
     )
 
-    private fun isValidPackageName(pkg: String): Boolean =
+    internal fun isValidPackageName(pkg: String): Boolean =
         pkg.length in 3..150 && PACKAGE_NAME_REGEX.matches(pkg)
 
     private fun shQuote(value: String): String =
@@ -149,6 +152,33 @@ object RootHelper {
     }
 
     /**
+     * Force-stops multiple packages in a single batched `su` command so stopping
+     * all clones is fast and avoids spawning one root shell per clone.
+     */
+    suspend fun forceStopPackages(packageNames: List<String>): Int = withContext(Dispatchers.IO) {
+        val valid = packageNames.filter { isValidPackageName(it) }.distinct()
+        if (valid.isEmpty()) return@withContext 0
+        val cmd = valid.joinToString("; ") { "am force-stop ${shQuote(it)}" }
+        val res = runSuCommand(cmd, timeoutSec = 10L)
+        if (res.exitCode == 0) valid.size else 0
+    }
+
+    /**
+     * Force-stops a package and polls `pidof` until it exits (or [maxWaitMs] elapses),
+     * avoiding premature relaunches under heavy multi-clone CPU/Zygote load.
+     */
+    fun forceStopAndWaitBlocking(packageName: String, userId: Int = 0, maxWaitMs: Long = 2000L): Boolean {
+        if (!isValidPackageName(packageName)) return false
+        waitForProcessExit(packageName, userId = userId, maxWaitMs = maxWaitMs)
+        return true
+    }
+
+    suspend fun forceStopAndWait(packageName: String, userId: Int = 0, maxWaitMs: Long = 2000L): Boolean =
+        withContext(Dispatchers.IO) {
+            forceStopAndWaitBlocking(packageName, userId = userId, maxWaitMs = maxWaitMs)
+        }
+
+    /**
      * Enables Android Freeform Multi-Window flags via Root so all clones can be resized & tiled.
      */
     fun enableFreeformWindowSupport(): Boolean {
@@ -168,9 +198,84 @@ object RootHelper {
         val cmd = listOf(
             "settings put global enable_freeform_support 0",
             "settings put global force_resizable_activities 0",
-            "settings put global enable_non_resizable_multi_window 0"
+            "settings put global enable_non_resizable_multi_window 0",
+            "settings put global force_desktop_mode_on_external_displays 0"
         ).joinToString("; ")
         return runSuCommand(cmd, timeoutSec = 6L).exitCode == 0
+    }
+
+    private const val VIRTUAL_OVERLAY_PREFS = "ice_virtual_overlay_prefs"
+    private val APPOPS_MODE_REGEX = Regex("""\b(allow|ignore|deny|default|foreground)\b""", RegexOption.IGNORE_CASE)
+
+    /**
+     * Temporarily denies SYSTEM_ALERT_WINDOW for a clone launched onto a Virtual Display
+     * so App Cloner's built-in Floating App overlay cannot draw over Display 0.
+     * Persists the prior mode in SharedPreferences so it can always be restored safely.
+     * Returns true if the mode was changed right now.
+     */
+    @Synchronized
+    fun suppressOverlayForVirtual(context: Context, packageName: String): Boolean {
+        if (!isValidPackageName(packageName)) return false
+        val qPkg = shQuote(packageName)
+        val getRes = runSuCommand(
+            "appops get $qPkg SYSTEM_ALERT_WINDOW 2>/dev/null || cmd appops get $qPkg SYSTEM_ALERT_WINDOW 2>/dev/null",
+            timeoutSec = 4L
+        )
+        val currentMode = APPOPS_MODE_REGEX.find(getRes.output)?.groupValues?.getOrNull(1)?.lowercase()
+        if (currentMode == "ignore" || currentMode == "deny") {
+            return false
+        }
+        val prefs = context.getSharedPreferences(VIRTUAL_OVERLAY_PREFS, Context.MODE_PRIVATE)
+        if (!prefs.contains(packageName)) {
+            val modeToRestore = when (currentMode) {
+                "allow", "default", "foreground" -> currentMode
+                else -> "allow"
+            }
+            prefs.edit().putString(packageName, modeToRestore).apply()
+        }
+        val setRes = runSuCommand(
+            "appops set $qPkg SYSTEM_ALERT_WINDOW ignore 2>/dev/null || cmd appops set $qPkg SYSTEM_ALERT_WINDOW ignore 2>/dev/null",
+            timeoutSec = 4L
+        )
+        return setRes.exitCode == 0
+    }
+
+    /**
+     * Restores SYSTEM_ALERT_WINDOW modes previously suppressed for Virtual Display mode.
+     */
+    @Synchronized
+    fun restoreOverlayAfterVirtual(context: Context, packageNames: List<String>? = null): Int {
+        val prefs = context.getSharedPreferences(VIRTUAL_OVERLAY_PREFS, Context.MODE_PRIVATE)
+        val savedAll = prefs.all
+        if (savedAll.isEmpty()) return 0
+        val targets = if (packageNames != null) {
+            val allowed = packageNames.toSet()
+            savedAll.entries.filter { allowed.contains(it.key) }
+        } else {
+            savedAll.entries.toList()
+        }
+        if (targets.isEmpty()) return 0
+        val editor = prefs.edit()
+        val cmds = mutableListOf<String>()
+        var count = 0
+        for ((pkg, rawMode) in targets) {
+            if (!isValidPackageName(pkg)) {
+                editor.remove(pkg)
+                continue
+            }
+            val mode = (rawMode as? String)?.takeIf {
+                it == "allow" || it == "default" || it == "foreground"
+            } ?: "allow"
+            val qPkg = shQuote(pkg)
+            cmds.add("(appops set $qPkg SYSTEM_ALERT_WINDOW $mode 2>/dev/null || cmd appops set $qPkg SYSTEM_ALERT_WINDOW $mode 2>/dev/null || true)")
+            editor.remove(pkg)
+            count++
+        }
+        if (cmds.isNotEmpty()) {
+            runSuCommand(cmds.joinToString("; "), timeoutSec = 8L)
+        }
+        editor.apply()
+        return count
     }
 
     private var savedAccelRotation: String? = null
@@ -346,6 +451,31 @@ object RootHelper {
         return computeGridBoundsForDisplay(screenW, screenH, safeCount, safeTop, safeBottom)
     }
 
+    /**
+     * Resolves concrete (width, height, dpi) for a Virtual Display.
+     * When [resolution] is [VirtualDisplayResolution.MATCH_TILE], uses the exact dimensions
+     * of a single cell from [computeGridBounds] in landscape mode (clamped to daemon limits).
+     */
+    fun resolveVirtualDisplaySize(
+        context: Context,
+        resolution: VirtualDisplayResolution,
+        enabledCloneCount: Int
+    ): Triple<Int, Int, Int> {
+        if (resolution != VirtualDisplayResolution.MATCH_TILE) {
+            return Triple(resolution.width, resolution.height, resolution.dpi)
+        }
+        val tile = computeGridBounds(
+            context = context,
+            count = enabledCloneCount.coerceAtLeast(1),
+            forceLandscape = true
+        ).firstOrNull() ?: return Triple(640, 360, 160)
+        val w = tile.width().coerceIn(320, 1920)
+        val h = tile.height().coerceIn(180, 1080)
+        // Scale DPI proportionally to height so in-game UI stays crisp and matches normal phone proportions
+        val dpi = (h * 160 / 360).coerceIn(120, 320)
+        return Triple(w, h, dpi)
+    }
+
     private fun computeGridBoundsForDisplay(
         screenW: Int,
         screenH: Int,
@@ -451,6 +581,9 @@ object RootHelper {
 
     private const val LAYOUT_CACHE_PREFS = "layout_xml_cache"
     private const val LAYOUT_CACHE_PREFIX = "xml_path_"
+    private const val LAYOUT_NONE_TS_PREFIX = "xml_none_ts_"
+    private const val LAYOUT_NONE_SENTINEL = "__NONE__"
+    private const val LAYOUT_NONE_TTL_MS = 30 * 60_000L
     private val LAYOUT_USER_ID_REGEX = Regex("""^/data/(?:user|user_de)/(\d+)/""")
     private val DUMPSYS_DATA_DIR_REGEX = Regex("""\bdataDir=(/[^\s]+)""")
 
@@ -467,11 +600,32 @@ object RootHelper {
                 ?.takeIf { it.isNotEmpty() }
         }.getOrNull()
 
+    private fun isNegativeLayoutCacheValid(context: Context, packageName: String): Boolean =
+        runCatching {
+            val prefs = context.getSharedPreferences(LAYOUT_CACHE_PREFS, Context.MODE_PRIVATE)
+            if (prefs.getString(LAYOUT_CACHE_PREFIX + packageName, null) != LAYOUT_NONE_SENTINEL) {
+                return@runCatching false
+            }
+            val savedAt = prefs.getLong(LAYOUT_NONE_TS_PREFIX + packageName, 0L)
+            savedAt > 0L && (System.currentTimeMillis() - savedAt) < LAYOUT_NONE_TTL_MS
+        }.getOrDefault(false)
+
     private fun saveCachedLayoutXmlPath(context: Context, packageName: String, path: String) {
         runCatching {
             context.getSharedPreferences(LAYOUT_CACHE_PREFS, Context.MODE_PRIVATE)
                 .edit()
                 .putString(LAYOUT_CACHE_PREFIX + packageName, path)
+                .remove(LAYOUT_NONE_TS_PREFIX + packageName)
+                .apply()
+        }
+    }
+
+    private fun saveNegativeLayoutCache(context: Context, packageName: String) {
+        runCatching {
+            context.getSharedPreferences(LAYOUT_CACHE_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString(LAYOUT_CACHE_PREFIX + packageName, LAYOUT_NONE_SENTINEL)
+                .putLong(LAYOUT_NONE_TS_PREFIX + packageName, System.currentTimeMillis())
                 .apply()
         }
     }
@@ -481,6 +635,7 @@ object RootHelper {
             context.getSharedPreferences(LAYOUT_CACHE_PREFS, Context.MODE_PRIVATE)
                 .edit()
                 .remove(LAYOUT_CACHE_PREFIX + packageName)
+                .remove(LAYOUT_NONE_TS_PREFIX + packageName)
                 .apply()
         }
     }
@@ -628,15 +783,23 @@ object RootHelper {
     private fun findAppClonerLayoutXml(
         context: Context,
         packageName: String,
-        userId: Int = 0
+        userId: Int = 0,
+        allowNegativeCache: Boolean = true
     ): Result<LayoutXmlTarget> {
         if (!isValidPackageName(packageName)) {
             return Result.failure(IllegalArgumentException("ชื่อแพ็กเกจไม่ถูกต้อง"))
         }
 
-        // Fast path: reuse last known valid XML path if it still exists with App Cloner window keys
+        // Fast path: reuse last known valid XML path OR recent negative lookup (avoids repeated dumpsys/find)
         val cachedPath = getCachedLayoutXmlPath(context, packageName)
-        if (cachedPath != null) {
+        if (cachedPath == LAYOUT_NONE_SENTINEL) {
+            if (allowNegativeCache && isNegativeLayoutCacheValid(context, packageName)) {
+                return Result.failure(
+                    IllegalStateException("ข้ามการค้นหาชั่วคราว (ไม่พบไฟล์ Floating window ของ App Cloner ใน $packageName)")
+                )
+            }
+            clearCachedLayoutXmlPath(context, packageName)
+        } else if (cachedPath != null) {
             val cachedTarget = isValidLayoutXmlFile(cachedPath, userId)
             if (cachedTarget != null) {
                 return Result.success(cachedTarget)
@@ -646,6 +809,7 @@ object RootHelper {
 
         val dataDirs = discoverPackageDataDirs(context, packageName, userId)
         if (dataDirs.isEmpty()) {
+            saveNegativeLayoutCache(context, packageName)
             return Result.failure(
                 IllegalStateException("ไม่พบโฟลเดอร์ข้อมูลของ $packageName ในเครื่อง (ลองเปิดโคลน 1 ครั้ง)")
             )
@@ -687,9 +851,12 @@ object RootHelper {
             hasAppClonerCurrentWindowKeys(xml)
         }
         return when {
-            validMatches.isEmpty() -> Result.failure(
-                IllegalStateException("ไม่พบไฟล์ Floating window ของ App Cloner (ต้องเปิด Floating app และเคยเข้าโคลน 1 ครั้ง)")
-            )
+            validMatches.isEmpty() -> {
+                saveNegativeLayoutCache(context, packageName)
+                Result.failure(
+                    IllegalStateException("ไม่พบไฟล์ Floating window ของ App Cloner (ต้องเปิด Floating app และเคยเข้าโคลน 1 ครั้ง)")
+                )
+            }
             validMatches.size > 1 -> Result.failure(
                 IllegalStateException("พบไฟล์เลย์เอาต์หลายไฟล์ จึงไม่แก้ไขเพื่อความปลอดภัย")
             )
@@ -710,7 +877,9 @@ object RootHelper {
         packageName: String,
         bounds: Rect,
         stopFirst: Boolean = true,
-        userId: Int = 0
+        userId: Int = 0,
+        allowNegativeCache: Boolean = true,
+        disableFloatingIfPossible: Boolean = false
     ): Result<String> {
         if (!isValidPackageName(packageName)) {
             return Result.failure(IllegalArgumentException("ชื่อแพ็กเกจไม่ถูกต้อง"))
@@ -719,7 +888,12 @@ object RootHelper {
             return Result.failure(IllegalArgumentException("ขอบเขตหน้าต่างไม่ถูกต้อง"))
         }
 
-        val target = findAppClonerLayoutXml(context, packageName, userId).getOrElse {
+        val target = findAppClonerLayoutXml(
+            context = context,
+            packageName = packageName,
+            userId = userId,
+            allowNegativeCache = allowNegativeCache
+        ).getOrElse {
             return Result.failure(it)
         }
         val targetPath = target.path
@@ -752,6 +926,25 @@ object RootHelper {
                     return Result.failure(IllegalStateException("ชนิดคีย์ $key ไม่ใช่ int"))
                 }
                 el.setAttribute("value", values[idx].toString())
+            }
+        }
+
+        if (disableFloatingIfPossible) {
+            val floatingBoolRegex = Regex(
+                """^app_cloner_.*floating.*(enabled|active|mode|minimized)$""",
+                RegexOption.IGNORE_CASE
+            )
+            val children = root.childNodes
+            for (i in 0 until children.length) {
+                val node = children.item(i)
+                if (node is Element && node.tagName == "boolean") {
+                    val keyName = node.getAttribute("name")
+                    when {
+                        floatingBoolRegex.matches(keyName) -> node.setAttribute("value", "false")
+                        keyName.equals("app_cloner_window_maximized", ignoreCase = true) -> node.setAttribute("value", "true")
+                        keyName.equals("app_cloner_window_minimized", ignoreCase = true) -> node.setAttribute("value", "false")
+                    }
+                }
             }
         }
 
@@ -840,6 +1033,72 @@ object RootHelper {
         return resizeTaskBounds(taskId, bounds)
     }
 
+    /**
+     * Forces a clone task running on a Virtual Display into fullscreen mode (windowingMode 1)
+     * and resizes it to fill the full virtual display dimensions (0,0,width,height).
+     * When [displayId] > 0, also attempts to move the task into a fullscreen stack on THAT
+     * exact display (critical for Android 10 where `am task set-windowing-mode` may not exist).
+     */
+    suspend fun ensureTaskFullscreenOnDisplay(
+        packageName: String,
+        width: Int,
+        height: Int,
+        displayId: Int = -1
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!isValidPackageName(packageName) || width <= 0 || height <= 0) return@withContext false
+        val taskId = findTaskIdForPackage(packageName) ?: return@withContext false
+        if (displayId > 0) {
+            runCatching { VirtualDisplayManager.forceFullscreen(packageName, taskId) }
+        }
+        val sameDisplayFsStack = if (displayId > 0) {
+            findFullscreenStackIdOnDisplay(displayId)
+        } else null
+        val cmd = buildString {
+            if (sameDisplayFsStack != null) {
+                append("am stack move-task ").append(taskId).append(' ').append(sameDisplayFsStack).append(" true >/dev/null 2>&1 || ")
+                append("cmd activity stack move-task ").append(taskId).append(' ').append(sameDisplayFsStack).append(" true >/dev/null 2>&1 || true; ")
+            }
+            append("am task set-windowing-mode ").append(taskId).append(" 1 >/dev/null 2>&1 || ")
+            append("cmd activity task set-windowing-mode ").append(taskId).append(" 1 >/dev/null 2>&1 || true; ")
+            append("am task resize ").append(taskId).append(" 0 0 ").append(width).append(' ').append(height).append(" 2>&1 || ")
+            append("cmd activity task resize ").append(taskId).append(" 0 0 ").append(width).append(' ').append(height).append(" 2>&1 || true")
+        }
+        val res = runSuCommand(cmd, timeoutSec = 6L)
+        res.exitCode == 0
+    }
+
+    private fun findFullscreenStackIdOnDisplay(displayId: Int): Int? {
+        if (displayId <= 0) return null
+        val dump = runSuCommand("dumpsys activity activities", timeoutSec = 6L)
+        if (dump.exitCode != 0 || dump.output.isBlank()) return null
+        var inTargetDisplay = false
+        var currentStackId: Int? = null
+        var isHomeStack = false
+        var isFullscreenStack = false
+        val dispHeaderRegex = Regex("""^Display #(\d+)\b""")
+        for (rawLine in dump.output.lineSequence()) {
+            val trimmed = rawLine.trim()
+            val dispMatch = dispHeaderRegex.find(trimmed)
+            if (dispMatch != null) {
+                inTargetDisplay = dispMatch.groupValues[1].toIntOrNull() == displayId
+                currentStackId = null
+                continue
+            }
+            if (!inTargetDisplay) continue
+            val stackMatch = STACK_HEADER_REGEX.find(trimmed)
+            if (stackMatch != null) {
+                currentStackId = stackMatch.groupValues[1].toIntOrNull()
+                isHomeStack = trimmed.contains("type=home", ignoreCase = true)
+                isFullscreenStack = trimmed.contains("mode=fullscreen", ignoreCase = true) &&
+                    !trimmed.contains("mode=freeform", ignoreCase = true)
+                if (currentStackId != null && currentStackId > 0 && !isHomeStack && isFullscreenStack) {
+                    return currentStackId
+                }
+            }
+        }
+        return null
+    }
+
     private fun isResizeSuccess(res: ShellResult): Boolean {
         if (res.exitCode != 0) return false
         val out = res.output.lowercase()
@@ -864,8 +1123,13 @@ object RootHelper {
         var isHomeTask = false
         for (rawLine in lines) {
             val trimmed = rawLine.trim()
-            if (trimmed.contains("Task{") || trimmed.startsWith("* Task") || trimmed.contains("taskId=")) {
-                val id = STRICT_TASK_ID_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            if (trimmed.contains("Task{") ||
+                trimmed.startsWith("* Task") ||
+                trimmed.contains("Task id #") ||
+                trimmed.contains("taskId=")
+            ) {
+                val id = ANDROID10_TASK_ID_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    ?: STRICT_TASK_ID_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.toIntOrNull()
                     ?: TASK_ID_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.toIntOrNull()
                 if (id != null && id > 0) {
                     currentTaskId = id
@@ -1095,14 +1359,15 @@ object RootHelper {
                     context = context,
                     packageName = pkg,
                     bounds = bounds,
-                    stopFirst = true
+                    stopFirst = true,
+                    allowNegativeCache = false
                 )
                 if (xmlRes.isSuccess) {
                     xmlArranged++
                 } else {
                     lastError = xmlRes.exceptionOrNull()?.message.orEmpty()
                 }
-            } else if (findAppClonerLayoutXml(context, pkg).isSuccess) {
+            } else if (findAppClonerLayoutXml(context, pkg, allowNegativeCache = false).isSuccess) {
                 xmlArranged++
             }
         }
@@ -1183,35 +1448,40 @@ object RootHelper {
         if (!isValidPackageName(packageName)) return@withContext null
         val localCacheDb = File(context.cacheDir, "cookie_read_${System.nanoTime()}.db")
         try {
-            val existingDbPath = findExistingCookieDb(packageName) ?: return@withContext null
-            val qSrc = shQuote(existingDbPath)
+            val dbPaths = findAllCookieDbPaths(packageName)
+            if (dbPaths.isEmpty()) return@withContext null
             val qTmp = shQuote(TEMP_DB_PATH)
-
-            val copyCmd = """
-                rm -f $qTmp ${qTmp}-wal ${qTmp}-shm &&
-                cp -f $qSrc $qTmp &&
-                ( [ -f ${qSrc}-wal ] && cp -f ${qSrc}-wal ${qTmp}-wal || true ) &&
-                ( [ -f ${qSrc}-shm ] && cp -f ${qSrc}-shm ${qTmp}-shm || true ) &&
-                chmod 644 $qTmp ${qTmp}-wal ${qTmp}-shm 2>/dev/null || true
-            """.trimIndent()
-            val copyRes = runSuCommand(copyCmd, timeoutSec = 8L)
-            if (copyRes.exitCode != 0) return@withContext null
-
-            val directRead = readCookieFromSqliteFile(File(TEMP_DB_PATH))
-            if (!directRead.isNullOrBlank()) return@withContext directRead
-
             val qLocal = shQuote(localCacheDb.absolutePath)
             val uid = android.os.Process.myUid()
-            val mirrorCmd = """
-                cp -f $qTmp $qLocal &&
-                ( [ -f ${qTmp}-wal ] && cp -f ${qTmp}-wal ${qLocal}-wal || true ) &&
-                ( [ -f ${qTmp}-shm ] && cp -f ${qTmp}-shm ${qLocal}-shm || true ) &&
-                chown $uid:$uid $qLocal ${qLocal}-wal ${qLocal}-shm 2>/dev/null || true &&
-                chmod 600 $qLocal ${qLocal}-wal ${qLocal}-shm 2>/dev/null || true
-            """.trimIndent()
-            val mirrorRes = runSuCommand(mirrorCmd, timeoutSec = 8L)
-            if (mirrorRes.exitCode == 0 && localCacheDb.exists()) {
-                return@withContext readCookieFromSqliteFile(localCacheDb)
+
+            for (existingDbPath in dbPaths) {
+                val qSrc = shQuote(existingDbPath)
+                val copyCmd = """
+                    rm -f $qTmp ${qTmp}-wal ${qTmp}-shm &&
+                    cp -f $qSrc $qTmp &&
+                    ( [ -f ${qSrc}-wal ] && cp -f ${qSrc}-wal ${qTmp}-wal || true ) &&
+                    ( [ -f ${qSrc}-shm ] && cp -f ${qSrc}-shm ${qTmp}-shm || true ) &&
+                    chmod 644 $qTmp ${qTmp}-wal ${qTmp}-shm 2>/dev/null || true
+                """.trimIndent()
+                val copyRes = runSuCommand(copyCmd, timeoutSec = 8L)
+                if (copyRes.exitCode != 0) continue
+
+                val directRead = readCookieFromSqliteFile(File(TEMP_DB_PATH))
+                if (!directRead.isNullOrBlank()) return@withContext directRead
+
+                val mirrorCmd = """
+                    rm -f $qLocal ${qLocal}-wal ${qLocal}-shm &&
+                    cp -f $qTmp $qLocal &&
+                    ( [ -f ${qTmp}-wal ] && cp -f ${qTmp}-wal ${qLocal}-wal || true ) &&
+                    ( [ -f ${qTmp}-shm ] && cp -f ${qTmp}-shm ${qLocal}-shm || true ) &&
+                    chown $uid:$uid $qLocal ${qLocal}-wal ${qLocal}-shm 2>/dev/null || true &&
+                    chmod 600 $qLocal ${qLocal}-wal ${qLocal}-shm 2>/dev/null || true
+                """.trimIndent()
+                val mirrorRes = runSuCommand(mirrorCmd, timeoutSec = 8L)
+                if (mirrorRes.exitCode == 0 && localCacheDb.exists()) {
+                    val mirrored = readCookieFromSqliteFile(localCacheDb)
+                    if (!mirrored.isNullOrBlank()) return@withContext mirrored
+                }
             }
             null
         } finally {
@@ -1440,50 +1710,83 @@ object RootHelper {
         try {
             runSuCommand("am force-stop ${shQuote(packageName)}", timeoutSec = 6L)
 
-            val targetDbPath = findExistingCookieDb(packageName) ?: return@withContext true
-            val qTarget = shQuote(targetDbPath)
-            val qStaged = shQuote(stagedFile.absolutePath)
+            val dbPaths = findAllCookieDbPaths(packageName)
+            var allOk = true
             val appUid = android.os.Process.myUid()
+            val qPkgData = shQuote("/data/data/$packageName")
+            val qTmp = shQuote(TEMP_DB_PATH)
+            val qStaged = shQuote(stagedFile.absolutePath)
 
-            val pullCmd = """
-                cp -f $qTarget $qStaged &&
-                ( [ -f ${qTarget}-wal ] && cp -f ${qTarget}-wal ${qStaged}-wal || true ) &&
-                ( [ -f ${qTarget}-shm ] && cp -f ${qTarget}-shm ${qStaged}-shm || true ) &&
-                chown $appUid:$appUid $qStaged ${qStaged}-wal ${qStaged}-shm 2>/dev/null || true &&
-                chmod 600 $qStaged ${qStaged}-wal ${qStaged}-shm 2>/dev/null || true
-            """.trimIndent()
-            if (runSuCommand(pullCmd, timeoutSec = 8L).exitCode != 0 || !stagedFile.exists()) {
-                return@withContext false
-            }
-
-            SQLiteDatabase.openDatabase(stagedFile.absolutePath, null, SQLiteDatabase.OPEN_READWRITE).use { sqlite ->
-                val cols = getTableColumns(sqlite, "cookies")
-                if (cols.isNotEmpty()) {
-                    sqlite.beginTransaction()
-                    try {
-                        sqlite.delete(
-                            "cookies",
-                            "name = ? AND (host_key LIKE ? OR host_key = ?)",
-                            arrayOf(".ROBLOSECURITY", "%.roblox.com", "roblox.com")
-                        )
-                        sqlite.setTransactionSuccessful()
-                    } finally {
-                        sqlite.endTransaction()
+            for (targetDbPath in dbPaths) {
+                val qTarget = shQuote(targetDbPath)
+                var clearedViaSqlite = false
+                try {
+                    val pullCmd = """
+                        rm -f $qStaged ${qStaged}-wal ${qStaged}-shm &&
+                        cp -f $qTarget $qStaged &&
+                        ( [ -f ${qTarget}-wal ] && cp -f ${qTarget}-wal ${qStaged}-wal || true ) &&
+                        ( [ -f ${qTarget}-shm ] && cp -f ${qTarget}-shm ${qStaged}-shm || true ) &&
+                        chown $appUid:$appUid $qStaged ${qStaged}-wal ${qStaged}-shm 2>/dev/null || true &&
+                        chmod 600 $qStaged ${qStaged}-wal ${qStaged}-shm 2>/dev/null || true
+                    """.trimIndent()
+                    if (runSuCommand(pullCmd, timeoutSec = 8L).exitCode == 0 && stagedFile.exists()) {
+                        SQLiteDatabase.openDatabase(stagedFile.absolutePath, null, SQLiteDatabase.OPEN_READWRITE).use { sqlite ->
+                            val cols = getTableColumns(sqlite, "cookies")
+                            if (cols.isNotEmpty()) {
+                                sqlite.beginTransaction()
+                                try {
+                                    sqlite.delete(
+                                        "cookies",
+                                        "name = ? OR host_key LIKE ? OR host_key = ?",
+                                        arrayOf(".ROBLOSECURITY", "%.roblox.com", "roblox.com")
+                                    )
+                                    sqlite.setTransactionSuccessful()
+                                } finally {
+                                    sqlite.endTransaction()
+                                }
+                            }
+                        }
+                        val pushCmd = """
+                            OWNER=${'$'}(stat -c '%u:%g' $qPkgData 2>/dev/null || echo '0:0') &&
+                            cp -f $qStaged $qTmp &&
+                            cp -f $qTmp $qTarget &&
+                            rm -f ${qTarget}-wal ${qTarget}-shm ${qTarget}-journal &&
+                            chown ${'$'}OWNER $qTarget &&
+                            chmod 660 $qTarget &&
+                            restorecon $qTarget 2>/dev/null || true
+                        """.trimIndent()
+                        clearedViaSqlite = runSuCommand(pushCmd, timeoutSec = 10L).exitCode == 0
                     }
+                } catch (_: Exception) {
+                    clearedViaSqlite = false
+                } finally {
+                    cleanupTempCookies(stagedFile)
+                }
+
+                if (!clearedViaSqlite) {
+                    // Safe fallback: remove only the cookie DB so login cannot silently persist
+                    val rmOk = runSuCommand(
+                        "rm -f $qTarget ${qTarget}-wal ${qTarget}-shm ${qTarget}-journal",
+                        timeoutSec = 6L
+                    ).exitCode == 0
+                    if (!rmOk) allOk = false
                 }
             }
 
-            val qTmp = shQuote(TEMP_DB_PATH)
-            val pushCmd = """
-                OWNER=${'$'}(stat -c '%u:%g' /data/data/${shQuote(packageName)} 2>/dev/null || echo '0:0') &&
-                cp -f $qStaged $qTmp &&
-                cp -f $qTmp $qTarget &&
-                rm -f ${qTarget}-wal ${qTarget}-shm &&
-                chown ${'$'}OWNER $qTarget &&
-                chmod 660 $qTarget &&
-                restorecon $qTarget 2>/dev/null || true
-            """.trimIndent()
-            runSuCommand(pushCmd, timeoutSec = 10L).exitCode == 0
+            // Clear WebView session/local storage caches only (never touch GlobalBasicSettings, App Cloner XML, or autoexec)
+            runSuCommand(
+                """
+                rm -rf $qPkgData/app_webview/Default/Session\ Storage \
+                       $qPkgData/app_webview/Default/Local\ Storage \
+                       $qPkgData/app_webview/Default/Web\ Data* \
+                       $qPkgData/WebView/Default/Session\ Storage \
+                       $qPkgData/WebView/Default/Local\ Storage \
+                       $qPkgData/shared_prefs/RobloxPrefs.xml \
+                       $qPkgData/shared_prefs/com.roblox.client_preferences.xml 2>/dev/null || true
+                """.trimIndent(),
+                timeoutSec = 6L
+            )
+            allOk
         } catch (_: Exception) {
             false
         } finally {
@@ -1491,12 +1794,29 @@ object RootHelper {
         }
     }
 
+    private fun findAllCookieDbPaths(packageName: String): List<String> {
+        val result = linkedSetOf<String>()
+        for (path in cookieDbCandidates(packageName)) {
+            val res = runSuCommand("[ -f ${shQuote(path)} ] && echo FOUND || echo NO", timeoutSec = 4L)
+            if (res.output.contains("FOUND")) result.add(path)
+        }
+        val extraCmd = """
+            find /data/data/${shQuote(packageName)} -maxdepth 5 -type f -name 'Cookies' 2>/dev/null
+        """.trimIndent()
+        val extraRes = runSuCommand(extraCmd, timeoutSec = 6L)
+        extraRes.output.lineSequence()
+            .map { it.trim() }
+            .filter { it.startsWith("/data/data/$packageName/") && it.endsWith("/Cookies") }
+            .forEach { result.add(it) }
+        return result.toList()
+    }
+
     private fun findExistingCookieDb(packageName: String): String? {
         for (path in cookieDbCandidates(packageName)) {
             val res = runSuCommand("[ -f ${shQuote(path)} ] && echo FOUND || echo NO", timeoutSec = 4L)
             if (res.output.contains("FOUND")) return path
         }
-        return null
+        return findAllCookieDbPaths(packageName).firstOrNull()
     }
 
     /**
@@ -1695,5 +2015,137 @@ object RootHelper {
         val ok3 = restoreRefreshRate()
         val ok4 = restoreRotation()
         ok1 && ok2 && ok3 && ok4
+    }
+
+    data class RawProcSample(
+        val pid: Int,
+        val rssKb: Long,
+        val cpuTicks: Long
+    )
+
+    suspend fun readDeviceTempCelsius(): Float? = withContext(Dispatchers.IO) {
+        val raw = runCatching {
+            File("/sys/class/thermal/thermal_zone0/temp").bufferedReader().use { it.readLine() }
+        }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+            ?: run {
+                val res = runSuCommand("cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null", timeoutSec = 2L)
+                if (res.exitCode == 0) res.output.lineSequence().firstOrNull()?.trim() else null
+            }
+        val num = raw?.toFloatOrNull() ?: return@withContext null
+        val tempC = if (num > 200f) num / 1000f else num
+        tempC.takeIf { it in 0f..130f }
+    }
+
+    /**
+     * Collects PID, RSS (kB), and cumulative CPU ticks (utime+stime) for all given packages in one su call.
+     */
+    suspend fun sampleProcessStats(packages: List<String>): Map<String, RawProcSample> = withContext(Dispatchers.IO) {
+        val valid = packages.filter { isValidPackageName(it) }
+        if (valid.isEmpty()) return@withContext emptyMap()
+        val quotedPkgs = valid.joinToString(" ") { shQuote(it) }
+        val script = """
+            for p in $quotedPkgs; do
+              pid=${'$'}(pidof "${'$'}p" 2>/dev/null | awk '{print ${'$'}1}')
+              if [ -n "${'$'}pid" ] && [ -r "/proc/${'$'}pid/stat" ]; then
+                stat_line=${'$'}(cat "/proc/${'$'}pid/stat" 2>/dev/null)
+                after=${'$'}{stat_line##*) }
+                ticks=${'$'}(echo "${'$'}after" | awk '{print ${'$'}12 + ${'$'}13}')
+                rss=${'$'}(awk '/^VmRSS:/{print ${'$'}2; exit}' "/proc/${'$'}pid/status" 2>/dev/null)
+                echo "PROC|${'$'}p|${'$'}pid|${'$'}{rss:-0}|${'$'}{ticks:-0}"
+              fi
+            done
+        """.trimIndent()
+        val res = runSuCommand(script, timeoutSec = 10L)
+        if (res.exitCode != 0 || res.output.isBlank()) return@withContext emptyMap()
+        val out = HashMap<String, RawProcSample>(valid.size)
+        res.output.lineSequence().forEach { line ->
+            if (!line.startsWith("PROC|")) return@forEach
+            val parts = line.split('|')
+            if (parts.size < 5) return@forEach
+            val pkg = parts[1].trim()
+            val pid = parts[2].trim().toIntOrNull() ?: return@forEach
+            val rssKb = parts[3].trim().toLongOrNull() ?: 0L
+            val ticks = parts[4].trim().toLongOrNull() ?: 0L
+            out[pkg] = RawProcSample(pid = pid, rssKb = rssKb, cpuTicks = ticks)
+        }
+        out
+    }
+
+    /**
+     * Captures a single full-screen frame via root screencap and crops each clone's grid slot bounds.
+     * Skips capture when the captured frame is not landscape so coordinates stay aligned with tiled clones.
+     */
+    suspend fun captureCroppedThumbnails(
+        context: Context,
+        orderedPackages: List<String>,
+        targetMaxWidth: Int = 360
+    ): Map<String, Bitmap> = withContext(Dispatchers.IO) {
+        if (orderedPackages.isEmpty()) return@withContext emptyMap()
+        val boundsList = computeGridBounds(context, orderedPackages.size, forceLandscape = true)
+        if (boundsList.size != orderedPackages.size) return@withContext emptyMap()
+        val (dispW, dispH) = readDisplaySize(context, forceLandscape = true)
+        if (dispW <= 0 || dispH <= 0) return@withContext emptyMap()
+
+        val tmpPath = "/data/local/tmp/ice_grid_cap.png"
+        val cacheFile = File(context.cacheDir, "ice_grid_cap.png")
+        val capCmd = "screencap -p $tmpPath && chmod 644 $tmpPath && cp $tmpPath ${shQuote(cacheFile.absolutePath)} && chmod 644 ${shQuote(cacheFile.absolutePath)} && rm -f $tmpPath"
+        val res = runSuCommand(capCmd, timeoutSec = 8L)
+        if (res.exitCode != 0 || !cacheFile.exists() || cacheFile.length() < 1024L) {
+            runCatching { cacheFile.delete() }
+            return@withContext emptyMap()
+        }
+
+        var fullBmp: Bitmap? = null
+        try {
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(cacheFile.absolutePath, boundsOpts)
+            val rawW = boundsOpts.outWidth
+            val rawH = boundsOpts.outHeight
+            if (rawW <= 0 || rawH <= 0 || rawW < rawH) {
+                return@withContext emptyMap()
+            }
+            val sampleSize = when {
+                rawW >= 2200 -> 2
+                else -> 1
+            }
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            fullBmp = BitmapFactory.decodeFile(cacheFile.absolutePath, decodeOpts)
+                ?: return@withContext emptyMap()
+            val bmpW = fullBmp.width
+            val bmpH = fullBmp.height
+            val scaleX = bmpW.toFloat() / dispW.toFloat()
+            val scaleY = bmpH.toFloat() / dispH.toFloat()
+
+            val result = LinkedHashMap<String, Bitmap>(orderedPackages.size)
+            orderedPackages.forEachIndexed { idx, pkg ->
+                val rect = boundsList[idx]
+                val left = (rect.left * scaleX).roundToInt().coerceIn(0, bmpW - 1)
+                val top = (rect.top * scaleY).roundToInt().coerceIn(0, bmpH - 1)
+                val right = (rect.right * scaleX).roundToInt().coerceIn(left + 1, bmpW)
+                val bottom = (rect.bottom * scaleY).roundToInt().coerceIn(top + 1, bmpH)
+                val cropW = (right - left).coerceAtLeast(1)
+                val cropH = (bottom - top).coerceAtLeast(1)
+                if (cropW < 16 || cropH < 16) return@forEachIndexed
+                val cropped = Bitmap.createBitmap(fullBmp, left, top, cropW, cropH)
+                val finalBmp = if (cropW > targetMaxWidth) {
+                    val outH = ((cropH.toFloat() * targetMaxWidth) / cropW.toFloat()).roundToInt().coerceAtLeast(1)
+                    val scaled = Bitmap.createScaledBitmap(cropped, targetMaxWidth, outH, true)
+                    if (scaled != cropped) cropped.recycle()
+                    scaled
+                } else {
+                    cropped
+                }
+                result[pkg] = finalBmp
+            }
+            result
+        } catch (_: Throwable) {
+            emptyMap()
+        } finally {
+            fullBmp?.recycle()
+            runCatching { cacheFile.delete() }
+        }
     }
 }

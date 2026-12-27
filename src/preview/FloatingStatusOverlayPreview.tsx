@@ -14,7 +14,6 @@ function getStatusColor(status: CloneStatus): string {
     case 'IN_GAME':
       return '#4ADE80';
     case 'WAITING':
-    case 'KEY_REQUIRED':
       return '#FACC15';
     case 'NEED_VERIFY':
     case 'DISCONNECTED':
@@ -28,8 +27,6 @@ function getStatusLabel(status: CloneStatus, sec: number): string {
       return `${sec}s`;
     case 'WAITING':
       return `open ${sec}s`;
-    case 'KEY_REQUIRED':
-      return `key ${sec}s`;
     case 'NEED_VERIFY':
       return `verify ${sec}s`;
     case 'DISCONNECTED':
@@ -121,7 +118,7 @@ export function FloatingStatusOverlayPreview({
 
       {/* 2) Compact translucent dark chocolate floating status window */}
       <div
-        className="min-w-[230px] max-w-[280px] rounded-[16px] px-2.5 pt-1.5 pb-2"
+        className="w-[268px] rounded-[16px] px-2.5 pt-1.5 pb-2"
         style={{
           backgroundColor: 'rgba(22, 13, 9, 0.92)',
           border: '1px solid #C68B59',
@@ -153,9 +150,7 @@ export function FloatingStatusOverlayPreview({
               const color = getStatusColor(clone.status);
               const shouldPulse =
                 !disablePulse &&
-                (clone.status === 'IN_GAME' ||
-                  clone.status === 'WAITING' ||
-                  clone.status === 'KEY_REQUIRED');
+                (clone.status === 'IN_GAME' || clone.status === 'WAITING');
               const baseSec = clone.lastSignalSec ?? 12 + idx * 9;
               const elapsedSec =
                 clone.status === 'IN_GAME' ? baseSec : baseSec + (tick % 60);
@@ -171,10 +166,10 @@ export function FloatingStatusOverlayPreview({
                     }`}
                     style={{ backgroundColor: color }}
                   />
-                  <span className="max-w-[130px] truncate text-[#FFF8E7]">
+                  <span className="flex-1 min-w-0 truncate text-[#FFF8E7]">
                     {clone.username || clone.displayLabel}
                   </span>
-                  <span className="ml-auto whitespace-nowrap" style={{ color }}>
+                  <span className="ml-2 shrink-0 whitespace-nowrap text-right" style={{ color }}>
                     {getStatusLabel(clone.status, elapsedSec)}
                   </span>
                 </div>
