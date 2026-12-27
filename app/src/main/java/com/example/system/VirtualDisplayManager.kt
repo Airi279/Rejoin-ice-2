@@ -37,19 +37,29 @@ object VirtualDisplayManager {
     private const val BINDER_DESCRIPTOR = RootVirtualDisplayDaemon.BINDER_DESCRIPTOR
     private const val TX_ATTACH_SURFACE = RootVirtualDisplayDaemon.TX_ATTACH_SURFACE
     private const val TX_DETACH_SURFACE = RootVirtualDisplayDaemon.TX_DETACH_SURFACE
+    private const val TX_GET_SESSION_INFO = RootVirtualDisplayDaemon.TX_GET_SESSION_INFO
     private const val PORT = RootVirtualDisplayDaemon.DEFAULT_PORT
     private const val EXPECTED_PROTO = RootVirtualDisplayDaemon.PROTOCOL_VERSION
 
     data class DirectSurfaceResult(
         val attached: Boolean,
         val width: Int = DEFAULT_WIDTH,
-        val height: Int = DEFAULT_HEIGHT
+        val height: Int = DEFAULT_HEIGHT,
+        val cropRect: IntArray? = null
+    )
+
+    data class SessionCropInfo(
+        val exists: Boolean,
+        val width: Int = DEFAULT_WIDTH,
+        val height: Int = DEFAULT_HEIGHT,
+        val cropRect: IntArray? = null
     )
 
     private val daemonMutex = Mutex()
     private val imeHideInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
     private val clientDeathToken: IBinder = Binder()
     private val directSurfacePackages = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val directSurfaceCropRects = java.util.concurrent.ConcurrentHashMap<String, IntArray>()
 
     @Volatile
     private var daemonBinder: IBinder? = null
@@ -97,6 +107,7 @@ object VirtualDisplayManager {
                     daemonBinder = null
                     daemonDeathRecipient = null
                     directSurfacePackages.clear()
+                    directSurfaceCropRects.clear()
                 }
             }
             if (runCatching { binder.linkToDeath(recipient, 0); true }.getOrDefault(false)) {
@@ -142,15 +153,65 @@ object VirtualDisplayManager {
             val ok = reply.readInt() == 1
             val w = reply.readInt().takeIf { it > 0 } ?: DEFAULT_WIDTH
             val h = reply.readInt().takeIf { it > 0 } ?: DEFAULT_HEIGHT
+            val crop = if (reply.dataAvail() >= 16) {
+                val cl = reply.readInt()
+                val ct = reply.readInt()
+                val cr = reply.readInt()
+                val cb = reply.readInt()
+                if (cl >= 0 && ct >= 0 && cr > cl && cb > ct) intArrayOf(cl, ct, cr, cb) else null
+            } else null
             if (ok) {
                 directSurfacePackages.add(key)
+                if (crop != null) directSurfaceCropRects[key] = crop else directSurfaceCropRects.remove(key)
             } else {
                 directSurfacePackages.remove(key)
+                directSurfaceCropRects.remove(key)
             }
-            DirectSurfaceResult(attached = ok, width = w, height = h)
+            DirectSurfaceResult(attached = ok, width = w, height = h, cropRect = crop)
         } catch (_: Throwable) {
             directSurfacePackages.remove(key)
+            directSurfaceCropRects.remove(key)
             DirectSurfaceResult(false)
+        } finally {
+            data.recycle()
+            reply.recycle()
+        }
+    }
+
+    fun setDirectSurfaceCrop(packageName: String, crop: IntArray?) {
+        val key = sanitizeKey(packageName)
+        if (crop != null && crop.size == 4 && crop[2] > crop[0] && crop[3] > crop[1]) {
+            directSurfaceCropRects[key] = crop.copyOf()
+        } else {
+            directSurfaceCropRects.remove(key)
+        }
+    }
+
+    suspend fun querySessionCrop(packageName: String): SessionCropInfo? = withContext(Dispatchers.IO) {
+        val binder = daemonBinder?.takeIf { it.isBinderAlive } ?: return@withContext null
+        val key = sanitizeKey(packageName)
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        try {
+            data.writeInterfaceToken(BINDER_DESCRIPTOR)
+            data.writeString(authToken)
+            data.writeString(key)
+            if (!binder.transact(TX_GET_SESSION_INFO, data, reply, 0)) return@withContext null
+            reply.readException()
+            val exists = reply.readInt() == 1
+            val w = reply.readInt().takeIf { it > 0 } ?: DEFAULT_WIDTH
+            val h = reply.readInt().takeIf { it > 0 } ?: DEFAULT_HEIGHT
+            reply.readInt() // canAttachDirectSurface
+            val crop = if (reply.dataAvail() >= 16) {
+                val cl = reply.readInt()
+                val ct = reply.readInt()
+                val cr = reply.readInt()
+                val cb = reply.readInt()
+                if (cl >= 0 && ct >= 0 && cr > cl && cb > ct) intArrayOf(cl, ct, cr, cb) else null
+            } else null
+            SessionCropInfo(exists = exists, width = w, height = h, cropRect = crop)
+        } catch (_: Throwable) {
+            null
         } finally {
             data.recycle()
             reply.recycle()
@@ -160,6 +221,7 @@ object VirtualDisplayManager {
     suspend fun detachDirectSurface(packageName: String) = withContext(Dispatchers.IO) {
         val key = sanitizeKey(packageName)
         directSurfacePackages.remove(key)
+        directSurfaceCropRects.remove(key)
         val binder = daemonBinder?.takeIf { it.isBinderAlive } ?: return@withContext
         val data = Parcel.obtain()
         val reply = Parcel.obtain()
@@ -447,6 +509,7 @@ object VirtualDisplayManager {
     suspend fun destroyDisplay(packageName: String) = withContext(Dispatchers.IO) {
         val key = sanitizeKey(packageName)
         directSurfacePackages.remove(key)
+        directSurfaceCropRects.remove(key)
         lastCropRects.remove(key)
         sendLine("DESTROY $key")
         Unit
@@ -454,6 +517,7 @@ object VirtualDisplayManager {
 
     suspend fun destroyAllDisplays() = withContext(Dispatchers.IO) {
         directSurfacePackages.clear()
+        directSurfaceCropRects.clear()
         lastCropRects.clear()
         sendLine("DESTROY_ALL")
         sendLine("SHUTDOWN")
@@ -513,7 +577,7 @@ object VirtualDisplayManager {
         height: Int = DEFAULT_HEIGHT
     ): Boolean = withContext(Dispatchers.IO) {
         val key = sanitizeKey(packageName)
-        val crop = if (directSurfacePackages.contains(key)) null else lastCropRects[key]
+        val crop = if (directSurfacePackages.contains(key)) directSurfaceCropRects[key] else lastCropRects[key]
         val nx = normX.coerceIn(0f, 1f)
         val ny = normY.coerceIn(0f, 1f)
         val x = if (crop != null && crop.size == 4) crop[0] + nx * (crop[2] - crop[0]) else nx * width
@@ -547,7 +611,7 @@ object VirtualDisplayManager {
         height: Int = DEFAULT_HEIGHT
     ): Boolean = withContext(Dispatchers.IO) {
         val key = sanitizeKey(packageName)
-        val crop = if (directSurfacePackages.contains(key)) null else lastCropRects[key]
+        val crop = if (directSurfacePackages.contains(key)) directSurfaceCropRects[key] else lastCropRects[key]
         val nx1 = normX1.coerceIn(0f, 1f)
         val ny1 = normY1.coerceIn(0f, 1f)
         val nx2 = normX2.coerceIn(0f, 1f)

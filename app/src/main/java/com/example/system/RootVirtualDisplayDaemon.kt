@@ -50,7 +50,7 @@ import java.util.concurrent.atomic.AtomicReference
 object RootVirtualDisplayDaemon {
 
     const val DEFAULT_PORT = 18082
-    const val PROTOCOL_VERSION = "v18"
+    const val PROTOCOL_VERSION = "v19"
     const val BINDER_DESCRIPTOR = "com.example.system.IRootVirtualDisplaySurface"
     const val TX_ATTACH_SURFACE = 2 // IBinder.FIRST_CALL_TRANSACTION + 1
     const val TX_DETACH_SURFACE = 3 // IBinder.FIRST_CALL_TRANSACTION + 2
@@ -1305,6 +1305,7 @@ object RootVirtualDisplayDaemon {
     private val WIN_DISPLAY_REGEX = Regex("""\bmDisplayId=(\d+)""")
     private val WIN_FRAME_REGEX = Regex("""(?<!\w)(?:mFrame|frame)=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]""")
     private val WIN_CONTENT_REGEX = Regex("""(?<!\w)content=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]""")
+    private val WIN_VISIBLE_REGEX = Regex("""(?<!\w)visible=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]""")
     private val WIN_BOUNDS_REGEX = Regex("""\bmBounds=Rect\((-?\d+),\s*(-?\d+)\s*-\s*(-?\d+),\s*(-?\d+)\)""")
     private val WIN_KEY_SANITIZE_REGEX = Regex("""[^A-Za-z0-9._-]""")
     private val WIN_IGNORE_TOKENS = listOf(
@@ -1312,11 +1313,12 @@ object RootVirtualDisplayDaemon {
         "EdgeBack", "Toast", "Recents", "Launcher", "DecorCaption", "Splash", "Starting"
     )
 
-    private fun refreshWindowCropsIfNeeded() {
+    private fun refreshWindowCropsIfNeeded(forceQuick: Boolean = false) {
+        val ttlMs = if (forceQuick) 2_000L else CROP_REFRESH_TTL_MS
         val now = System.currentTimeMillis()
-        if (now - lastCropRefreshMs < CROP_REFRESH_TTL_MS) return
+        if (now - lastCropRefreshMs < ttlMs) return
         synchronized(cropRefreshLock) {
-            if (System.currentTimeMillis() - lastCropRefreshMs < CROP_REFRESH_TTL_MS) return
+            if (System.currentTimeMillis() - lastCropRefreshMs < ttlMs) return
             lastCropRefreshMs = System.currentTimeMillis()
             val activeSessions = sessions.values.toList()
             if (activeSessions.isEmpty()) return
@@ -1331,6 +1333,7 @@ object RootVirtualDisplayDaemon {
             var curHidden = false
             var curFrame: IntArray? = null
             var curContent: IntArray? = null
+            var curVisible: IntArray? = null
 
             fun flushWindow() {
                 if (curDisplayId <= 0 || curIgnored || curHidden) return
@@ -1343,14 +1346,26 @@ object RootVirtualDisplayDaemon {
                 var chosen = frame
                 val content = curContent
                 if (content != null) {
-                    val cl = maxOf(content[0], frame[0])
-                    val ct = maxOf(content[1], frame[1])
-                    val cr = minOf(content[2], frame[2])
-                    val cb = minOf(content[3], frame[3])
+                    val cl = maxOf(content[0], chosen[0])
+                    val ct = maxOf(content[1], chosen[1])
+                    val cr = minOf(content[2], chosen[2])
+                    val cb = minOf(content[3], chosen[3])
                     val cw = cr - cl
                     val ch = cb - ct
-                    if (cw >= 40 && ch >= 24 && cw >= fw * 0.65f && ch >= fh * 0.5f) {
+                    if (cw >= 40 && ch >= 24 && cw >= fw * 0.6f && ch >= fh * 0.5f) {
                         chosen = intArrayOf(cl, ct, cr, cb)
+                    }
+                }
+                val visible = curVisible
+                if (visible != null) {
+                    val vl = maxOf(visible[0], chosen[0])
+                    val vt = maxOf(visible[1], chosen[1])
+                    val vr = minOf(visible[2], chosen[2])
+                    val vb = minOf(visible[3], chosen[3])
+                    val vw = vr - vl
+                    val vh = vb - vt
+                    if (vw >= 40 && vh >= 24 && vw >= fw * 0.6f && vh >= fh * 0.5f) {
+                        chosen = intArrayOf(vl, vt, vr, vb)
                     }
                 }
                 val l = chosen[0].coerceIn(0, session.width - 1)
@@ -1374,6 +1389,7 @@ object RootVirtualDisplayDaemon {
                     curHidden = false
                     curFrame = null
                     curContent = null
+                    curVisible = null
                     val token = WIN_HEADER_REGEX.find(trimmed)?.groupValues?.getOrNull(1).orEmpty()
                     val pkg = token.substringBefore('/')
                     if (pkg.isNotEmpty() && pkg.contains('.')) {
@@ -1414,6 +1430,18 @@ object RootVirtualDisplayDaemon {
                         val b = mc.groupValues[4].toIntOrNull()
                         if (l != null && t != null && r != null && b != null && r > l && b > t) {
                             curContent = intArrayOf(l, t, r, b)
+                        }
+                    }
+                }
+                if (curVisible == null) {
+                    val mv = WIN_VISIBLE_REGEX.find(trimmed)
+                    if (mv != null) {
+                        val l = mv.groupValues[1].toIntOrNull()
+                        val t = mv.groupValues[2].toIntOrNull()
+                        val r = mv.groupValues[3].toIntOrNull()
+                        val b = mv.groupValues[4].toIntOrNull()
+                        if (l != null && t != null && r != null && b != null && r > l && b > t) {
+                            curVisible = intArrayOf(l, t, r, b)
                         }
                     }
                 }
@@ -1612,10 +1640,25 @@ object RootVirtualDisplayDaemon {
                         return true
                     }
                     val ok = session.attachDirectSurface(incomingSurface, deathToken)
+                    if (ok) {
+                        refreshWindowCropsIfNeeded(forceQuick = true)
+                    }
+                    val crop = cropRectByDisplay[session.displayId]
                     reply?.writeNoException()
                     reply?.writeInt(if (ok) 1 else 0)
                     reply?.writeInt(session.width)
                     reply?.writeInt(session.height)
+                    if (crop != null && crop.size == 4) {
+                        reply?.writeInt(crop[0])
+                        reply?.writeInt(crop[1])
+                        reply?.writeInt(crop[2])
+                        reply?.writeInt(crop[3])
+                    } else {
+                        reply?.writeInt(0)
+                        reply?.writeInt(0)
+                        reply?.writeInt(session.width)
+                        reply?.writeInt(session.height)
+                    }
                     return true
                 }
 
@@ -1628,17 +1671,36 @@ object RootVirtualDisplayDaemon {
 
                 TX_GET_SESSION_INFO -> {
                     val session = sessions[key]
+                    if (session != null) {
+                        refreshWindowCropsIfNeeded(forceQuick = true)
+                    }
                     reply?.writeNoException()
                     if (session == null) {
                         reply?.writeInt(0)
                         reply?.writeInt(0)
                         reply?.writeInt(0)
                         reply?.writeInt(0)
+                        reply?.writeInt(0)
+                        reply?.writeInt(0)
+                        reply?.writeInt(0)
+                        reply?.writeInt(0)
                     } else {
+                        val crop = cropRectByDisplay[session.displayId]
                         reply?.writeInt(1)
                         reply?.writeInt(session.width)
                         reply?.writeInt(session.height)
                         reply?.writeInt(if (session.canAttachDirectSurface()) 1 else 0)
+                        if (crop != null && crop.size == 4) {
+                            reply?.writeInt(crop[0])
+                            reply?.writeInt(crop[1])
+                            reply?.writeInt(crop[2])
+                            reply?.writeInt(crop[3])
+                        } else {
+                            reply?.writeInt(0)
+                            reply?.writeInt(0)
+                            reply?.writeInt(session.width)
+                            reply?.writeInt(session.height)
+                        }
                     }
                     return true
                 }
