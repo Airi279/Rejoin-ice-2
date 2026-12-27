@@ -52,9 +52,9 @@ object RootVirtualDisplayDaemon {
     const val DEFAULT_PORT = 18082
     const val PROTOCOL_VERSION = "v18"
     const val BINDER_DESCRIPTOR = "com.example.system.IRootVirtualDisplaySurface"
-    const val TX_ATTACH_SURFACE = IBinder.FIRST_CALL_TRANSACTION + 1
-    const val TX_DETACH_SURFACE = IBinder.FIRST_CALL_TRANSACTION + 2
-    const val TX_GET_SESSION_INFO = IBinder.FIRST_CALL_TRANSACTION + 3
+    const val TX_ATTACH_SURFACE = 2 // IBinder.FIRST_CALL_TRANSACTION + 1
+    const val TX_DETACH_SURFACE = 3 // IBinder.FIRST_CALL_TRANSACTION + 2
+    const val TX_GET_SESSION_INFO = 4 // IBinder.FIRST_CALL_TRANSACTION + 3
     const val METHOD_REGISTER_BINDER = "register_daemon_binder"
     const val EXTRA_TOKEN = "token"
     const val EXTRA_BINDER = "binder"
@@ -1656,16 +1656,16 @@ object RootVirtualDisplayDaemon {
         if (appPkg.isBlank() || !appPkg.matches(Regex("^[A-Za-z0-9._]+$"))) return false
         val authority = "$appPkg.vdisp.binder"
         val realUid = runCatching { Os.getuid() }.getOrDefault(-1)
-        val execPush: () -> Boolean = {
+        fun execPush(): Boolean {
             var am: Any? = null
             val providerToken = Binder()
             var acquired = false
             try {
                 val amCls = Class.forName("android.app.ActivityManager")
-                am = amCls.getMethod("getService").invoke(null) ?: return@execPush false
-                val holder = invokeGetContentProviderExternal(am, authority, providerToken) ?: return@execPush false
+                am = amCls.getMethod("getService").invoke(null) ?: return false
+                val holder = invokeGetContentProviderExternal(am, authority, providerToken) ?: return false
                 acquired = true
-                val provider = holder.javaClass.getField("provider").get(holder) ?: return@execPush false
+                val provider = holder.javaClass.getField("provider").get(holder) ?: return false
                 val euid = runCatching { Os.geteuid() }.getOrDefault(realUid)
                 val callingPkg = when (euid) {
                     SYSTEM_UID -> "android"
@@ -1677,22 +1677,23 @@ object RootVirtualDisplayDaemon {
                     putBinder(EXTRA_BINDER, daemonBinder)
                 }
                 val res = invokeProviderCall(provider, callingPkg, authority, METHOD_REGISTER_BINDER, extras)
-                res?.getBoolean("ok", false) == true
+                return res?.getBoolean("ok", false) == true
             } catch (_: Throwable) {
-                false
+                return false
             } finally {
-                if (acquired && am != null) {
+                val amRef = am
+                if (acquired && amRef != null) {
                     runCatching {
-                        val m = am.javaClass.methods.firstOrNull {
+                        val m = amRef.javaClass.methods.firstOrNull {
                             it.name == "removeContentProviderExternal" && it.parameterTypes.size == 2
                         }
-                        m?.invoke(am, authority, providerToken)
+                        m?.invoke(amRef, authority, providerToken)
                     }
                 }
             }
         }
         return if (realUid == 0) {
-            withEffectiveUid(SYSTEM_UID, execPush)
+            withEffectiveUid(SYSTEM_UID) { execPush() }
         } else {
             execPush()
         }
@@ -1728,7 +1729,6 @@ object RootVirtualDisplayDaemon {
         // Android 12+ (API 31+): call(AttributionSource, String authority, String method, String arg, Bundle extras)
         if (Build.VERSION.SDK_INT >= 31) {
             val attrSource = runCatching {
-                val cls = Class.forName("android.content.AttributionSource")
                 val builderCls = Class.forName("android.content.AttributionSource\$Builder")
                 val b = builderCls.getConstructor(Int::class.javaPrimitiveType).newInstance(Os.geteuid())
                 builderCls.getMethod("setPackageName", String::class.java).invoke(b, callingPkg)
