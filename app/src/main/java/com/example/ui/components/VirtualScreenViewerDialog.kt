@@ -66,6 +66,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -161,6 +162,10 @@ fun VirtualScreenViewerDialog(
         mutableStateOf(VirtualDisplayManager.DEFAULT_WIDTH to VirtualDisplayManager.DEFAULT_HEIGHT)
     }
     var directSurfaceCrop by remember(account.packageName) { mutableStateOf<IntArray?>(null) }
+    var autoDetectedCrop by remember(account.packageName) { mutableStateOf<IntArray?>(null) }
+    var autoCropLocked by remember(account.packageName) { mutableStateOf(false) }
+    var autoCropAttempts by remember(account.packageName) { mutableStateOf(0) }
+    val lastCropScanMs = remember(account.packageName) { LongArray(1) }
     var trimCaptionBar by remember(account.packageName) { mutableStateOf(false) }
     var trimCaptionUserOverridden by remember(account.packageName) { mutableStateOf(false) }
     var attachedClientSurface by remember(account.packageName) { mutableStateOf<Surface?>(null) }
@@ -205,13 +210,21 @@ fun VirtualScreenViewerDialog(
 
     val useDirectSurfaceNow = isVirtualActive && preferDirectSurface && !directSurfaceFailed
 
-    val effectiveDirectCrop = remember(directSurfaceActive, directSurfaceSize, directSurfaceCrop, trimCaptionBar) {
-        if (!directSurfaceActive) {
+    val effectiveDirectCrop = remember(
+        directSurfaceActive,
+        autoCropLocked,
+        autoDetectedCrop,
+        directSurfaceSize,
+        directSurfaceCrop,
+        trimCaptionBar
+    ) {
+        if (!directSurfaceActive || !autoCropLocked) {
             null
         } else {
             val dispW = directSurfaceSize.first.coerceAtLeast(1)
             val dispH = directSurfaceSize.second.coerceAtLeast(1)
-            val base = directSurfaceCrop?.takeIf { it.size == 4 && it[2] > it[0] && it[3] > it[1] }
+            val base = autoDetectedCrop?.takeIf { it.size == 4 && it[2] > it[0] && it[3] > it[1] }
+                ?: directSurfaceCrop?.takeIf { it.size == 4 && it[2] > it[0] && it[3] > it[1] }
                 ?: intArrayOf(0, 0, dispW, dispH)
             val cl = base[0].coerceIn(0, dispW - 1)
             var ct = base[1].coerceIn(0, dispH - 1)
@@ -220,14 +233,20 @@ fun VirtualScreenViewerDialog(
             if (trimCaptionBar) {
                 val rawH = cb - ct
                 if (rawH >= 120) {
-                    val trimPx = (rawH * 0.115f).roundToInt().coerceIn(28, 56)
-                    ct = (ct + trimPx).coerceAtMost(cb - 60)
+                    val barPx = (dispH * 0.11f).roundToInt().coerceIn(24, 52)
+                    ct = (ct + barPx).coerceAtMost(cb - (rawH / 2).coerceAtLeast(60))
                 }
             }
             intArrayOf(cl, ct, cr, cb)
         }
     }
     val effectiveCropKey = effectiveDirectCrop?.joinToString(",").orEmpty()
+
+    val currentDirectActive by rememberUpdatedState(directSurfaceActive)
+    val currentDirectSize by rememberUpdatedState(directSurfaceSize)
+    val currentAutoCropLocked by rememberUpdatedState(autoCropLocked)
+    val currentAutoCropAttempts by rememberUpdatedState(autoCropAttempts)
+    val currentEffectiveCrop by rememberUpdatedState(effectiveDirectCrop)
 
     fun applyTextureCrop(tv: TextureView, dispSize: Pair<Int, Int>, crop: IntArray?) {
         val vw = tv.width.toFloat()
@@ -267,13 +286,21 @@ fun VirtualScreenViewerDialog(
         }
     }
 
-    // Gently refresh floating-window crop bounds over Binder while GPU Surface viewer is open
+    // Gently refresh display size & fallback crop bounds over Binder while GPU Surface viewer is open
     LaunchedEffect(account.packageName, directSurfaceActive) {
         if (!directSurfaceActive) return@LaunchedEffect
         while (isActive) {
             val info = VirtualDisplayManager.querySessionCrop(account.packageName)
             if (info != null && info.exists) {
-                directSurfaceSize = info.width to info.height
+                val resChanged = info.width > 0 && info.height > 0 &&
+                    (info.width != directSurfaceSize.first || info.height != directSurfaceSize.second)
+                if (resChanged) {
+                    directSurfaceSize = info.width to info.height
+                    autoDetectedCrop = null
+                    autoCropLocked = false
+                    autoCropAttempts = 0
+                    lastCropScanMs[0] = 0L
+                }
                 val nextCrop = info.cropRect
                 directSurfaceCrop = nextCrop
                 if (!trimCaptionUserOverridden && nextCrop != null && nextCrop.size == 4) {
@@ -303,6 +330,10 @@ fun VirtualScreenViewerDialog(
                 attachedClientSurface = null
                 directSurfaceActive = false
                 directSurfaceCrop = null
+                autoDetectedCrop = null
+                autoCropLocked = false
+                autoCropAttempts = 0
+                lastCropScanMs[0] = 0L
                 Thread {
                     runCatching {
                         kotlinx.coroutines.runBlocking {
@@ -548,6 +579,10 @@ fun VirtualScreenViewerDialog(
                                         attachedClientSurface = null
                                         directSurfaceActive = false
                                         directSurfaceCrop = null
+                                        autoDetectedCrop = null
+                                        autoCropLocked = false
+                                        autoCropAttempts = 0
+                                        lastCropScanMs[0] = 0L
                                         surfaceScope.launch {
                                             VirtualDisplayManager.detachDirectSurface(pkgToDetach)
                                             runCatching { surfToRelease?.release() }
@@ -948,16 +983,28 @@ fun VirtualScreenViewerDialog(
                                     TextureView(ctx).apply {
                                         // Non-opaque so transparent pixels around floating windows blend over solid #070403 instead of punching through the Dialog
                                         isOpaque = false
+                                        addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+                                            val tv = v as TextureView
+                                            applyTextureCrop(
+                                                tv,
+                                                currentDirectSize,
+                                                if (currentAutoCropLocked) currentEffectiveCrop else null
+                                            )
+                                        }
                                         surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                                             override fun onSurfaceTextureAvailable(
                                                 st: SurfaceTexture,
                                                 w: Int,
                                                 h: Int
                                             ) {
+                                                autoDetectedCrop = null
+                                                autoCropLocked = false
+                                                autoCropAttempts = 0
+                                                lastCropScanMs[0] = 0L
                                                 runCatching {
                                                     st.setDefaultBufferSize(
-                                                        directSurfaceSize.first.coerceAtLeast(320),
-                                                        directSurfaceSize.second.coerceAtLeast(180)
+                                                        currentDirectSize.first.coerceAtLeast(320),
+                                                        currentDirectSize.second.coerceAtLeast(180)
                                                     )
                                                 }
                                                 val surface = Surface(st)
@@ -989,8 +1036,18 @@ fun VirtualScreenViewerDialog(
                                                                 trimCaptionBar = true
                                                             }
                                                         }
+                                                        autoDetectedCrop = null
+                                                        autoCropLocked = false
+                                                        autoCropAttempts = 0
+                                                        lastCropScanMs[0] = 0L
                                                         directSurfaceActive = true
-                                                        tvRef.post { applyTextureCrop(tvRef, res.width to res.height, effectiveDirectCrop) }
+                                                        tvRef.post {
+                                                            applyTextureCrop(
+                                                                tvRef,
+                                                                currentDirectSize,
+                                                                if (currentAutoCropLocked) currentEffectiveCrop else null
+                                                            )
+                                                        }
                                                         sendStatus = "GPU Surface ทำงานแล้ว (${res.width}×${res.height})"
                                                     } else {
                                                         if (attachedClientSurface === surface) {
@@ -999,6 +1056,10 @@ fun VirtualScreenViewerDialog(
                                                         runCatching { surface.release() }
                                                         directSurfaceActive = false
                                                         directSurfaceCrop = null
+                                                        autoDetectedCrop = null
+                                                        autoCropLocked = false
+                                                        autoCropAttempts = 0
+                                                        lastCropScanMs[0] = 0L
                                                         directSurfaceFailed = true
                                                         sendStatus = "สลับใช้โหมด JPEG อัตโนมัติ"
                                                     }
@@ -1010,7 +1071,11 @@ fun VirtualScreenViewerDialog(
                                                 w: Int,
                                                 h: Int
                                             ) {
-                                                applyTextureCrop(this@apply, directSurfaceSize, effectiveDirectCrop)
+                                                applyTextureCrop(
+                                                    this@apply,
+                                                    currentDirectSize,
+                                                    if (currentAutoCropLocked) currentEffectiveCrop else null
+                                                )
                                             }
 
                                             override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
@@ -1019,6 +1084,10 @@ fun VirtualScreenViewerDialog(
                                                 attachedClientSurface = null
                                                 directSurfaceActive = false
                                                 directSurfaceCrop = null
+                                                autoDetectedCrop = null
+                                                autoCropLocked = false
+                                                autoCropAttempts = 0
+                                                lastCropScanMs[0] = 0L
                                                 Thread {
                                                     runCatching {
                                                         kotlinx.coroutines.runBlocking {
@@ -1030,15 +1099,44 @@ fun VirtualScreenViewerDialog(
                                                 return true
                                             }
 
-                                            override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+                                            override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
+                                                if (!currentDirectActive || currentAutoCropLocked) return
+                                                val attempts = currentAutoCropAttempts
+                                                if (attempts >= 40) return
+                                                val now = SystemClock.uptimeMillis()
+                                                if (now - lastCropScanMs[0] < 120L) return
+                                                lastCropScanMs[0] = now
+                                                autoCropAttempts = attempts + 1
+                                                val dispSize = currentDirectSize
+                                                val hit = detectRenderedContentCrop(this@apply, dispSize.first, dispSize.second)
+                                                if (hit != null) {
+                                                    val cl = hit[0]
+                                                    val ct = hit[1]
+                                                    val cr = hit[2]
+                                                    val cb = hit[3]
+                                                    val isFloating = cl > 4 || ct > 4 || cr < dispSize.first - 4 || cb < dispSize.second - 4
+                                                    if (!trimCaptionUserOverridden && isFloating) {
+                                                        trimCaptionBar = true
+                                                    }
+                                                    autoDetectedCrop = hit
+                                                    autoCropLocked = true
+                                                }
+                                            }
                                         }
                                     }
                                 },
                                 update = { tv ->
+                                    val cropToApply = if (autoCropLocked) effectiveDirectCrop else null
                                     if (tv.width > 0 && tv.height > 0) {
-                                        applyTextureCrop(tv, directSurfaceSize, effectiveDirectCrop)
+                                        applyTextureCrop(tv, directSurfaceSize, cropToApply)
                                     } else {
-                                        tv.post { applyTextureCrop(tv, directSurfaceSize, effectiveDirectCrop) }
+                                        tv.post {
+                                            applyTextureCrop(
+                                                tv,
+                                                currentDirectSize,
+                                                if (currentAutoCropLocked) currentEffectiveCrop else null
+                                            )
+                                        }
                                     }
                                 },
                                 modifier = Modifier.fillMaxSize()
@@ -1306,6 +1404,10 @@ fun VirtualScreenViewerDialog(
                             bg = SurfaceSlateHigh,
                             fg = EmeraldPrimary,
                             onClick = {
+                                autoDetectedCrop = null
+                                autoCropLocked = false
+                                autoCropAttempts = 0
+                                lastCropScanMs[0] = 0L
                                 val targets = effectiveTargets()
                                 touchChannel.trySend {
                                     coroutineScope {
@@ -1316,7 +1418,7 @@ fun VirtualScreenViewerDialog(
                                         }
                                     }
                                 }
-                                sendStatus = if (targets.size > 1) "สั่งเต็มจอ ${targets.size} จอแล้ว" else "สั่งขยายเต็มจอแล้ว"
+                                sendStatus = if (targets.size > 1) "สั่งเต็มจอ ${targets.size} จอแล้ว" else "สั่งขยายเต็มจอและวัดขอบภาพใหม่แล้ว"
                             },
                             modifier = Modifier
                                 .weight(0.95f)
@@ -1345,6 +1447,72 @@ fun VirtualScreenViewerDialog(
                 }
             }
         }
+    }
+}
+
+private fun detectRenderedContentCrop(
+    tv: TextureView,
+    dispW: Int,
+    dispH: Int
+): IntArray? {
+    if (dispW <= 0 || dispH <= 0 || !tv.isAvailable) return null
+    val sw = 160
+    val sh = 90
+    val bmp = runCatching { tv.getBitmap(sw, sh) }.getOrNull() ?: return null
+    return try {
+        val bw = bmp.width
+        val bh = bmp.height
+        if (bw < 16 || bh < 16) return null
+        val pixels = IntArray(bw * bh)
+        bmp.getPixels(pixels, 0, bw, 0, 0, bw, bh)
+        val rowCounts = IntArray(bh)
+        val colCounts = IntArray(bw)
+        for (y in 0 until bh) {
+            val rowOff = y * bw
+            var rc = 0
+            for (x in 0 until bw) {
+                val px = pixels[rowOff + x]
+                val a = (px ushr 24) and 0xFF
+                val r = (px ushr 16) and 0xFF
+                val g = (px ushr 8) and 0xFF
+                val b = px and 0xFF
+                if (a > 20 && (r > 12 || g > 12 || b > 12)) {
+                    rc++
+                    colCounts[x]++
+                }
+            }
+            rowCounts[y] = rc
+        }
+        val minCount = 3
+        var minX = -1
+        var maxX = -1
+        for (x in 0 until bw) {
+            if (colCounts[x] >= minCount) {
+                if (minX < 0) minX = x
+                maxX = x
+            }
+        }
+        var minY = -1
+        var maxY = -1
+        for (y in 0 until bh) {
+            if (rowCounts[y] >= minCount) {
+                if (minY < 0) minY = y
+                maxY = y
+            }
+        }
+        if (minX < 0 || maxX <= minX || minY < 0 || maxY <= minY) return null
+        val scaleX = dispW.toFloat() / bw.toFloat()
+        val scaleY = dispH.toFloat() / bh.toFloat()
+        val cl = (minX * scaleX).roundToInt().coerceIn(0, dispW - 1)
+        val ct = (minY * scaleY).roundToInt().coerceIn(0, dispH - 1)
+        val cr = ((maxX + 1) * scaleX).roundToInt().coerceIn(cl + 1, dispW)
+        val cb = ((maxY + 1) * scaleY).roundToInt().coerceIn(ct + 1, dispH)
+        val cw = cr - cl
+        val ch = cb - ct
+        if (cw < dispW * 0.25f || ch < dispH * 0.25f) return null
+        intArrayOf(cl, ct, cr, cb)
+    } finally {
+        if (!bmp.isRecycled) bmp.recycle()
     }
 }
 
