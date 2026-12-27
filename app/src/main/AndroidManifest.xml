@@ -58,6 +58,13 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Local multi-clone process watchdog and loopback heartbeat server on port 8080" />
         </service>
+
+        <provider
+            android:name=".system.VirtualDisplayBinderProvider"
+            android:authorities="${applicationId}.vdisp.binder"
+            android:exported="true"
+            android:multiprocess="false"
+            tools:ignore="ExportedContentProvider" />
     </application>
 
 </manifest>

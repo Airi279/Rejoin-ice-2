@@ -3,11 +3,16 @@ package com.example.ui.components
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.SurfaceTexture
 import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.Surface
+import android.view.TextureView
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -148,6 +153,13 @@ fun VirtualScreenViewerDialog(
     var pendingAutoPasteText by remember(account.packageName) { mutableStateOf<String?>(null) }
     var isTextFieldFocused by remember(account.packageName) { mutableStateOf(false) }
     var blockCloneKeyboard by remember(account.packageName) { mutableStateOf(true) }
+    var preferDirectSurface by remember(account.packageName) { mutableStateOf(true) }
+    var directSurfaceActive by remember(account.packageName) { mutableStateOf(false) }
+    var directSurfaceFailed by remember(account.packageName) { mutableStateOf(false) }
+    var directSurfaceSize by remember(account.packageName) {
+        mutableStateOf(VirtualDisplayManager.DEFAULT_WIDTH to VirtualDisplayManager.DEFAULT_HEIGHT)
+    }
+    var attachedClientSurface by remember(account.packageName) { mutableStateOf<Surface?>(null) }
     var cloneTapSeq by remember(account.packageName) { mutableStateOf(0) }
     var pendingFocusKeyboard by remember { mutableStateOf(false) }
     val activeSyncTargets = remember(account.packageName, allVirtualDisplayPackages) {
@@ -158,6 +170,7 @@ fun VirtualScreenViewerDialog(
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     val context = LocalContext.current
+    val surfaceScope = rememberCoroutineScope()
     val touchChannel = remember(account.packageName) { Channel<suspend () -> Unit>(Channel.UNLIMITED) }
     LaunchedEffect(touchChannel) {
         for (op in touchChannel) {
@@ -186,7 +199,10 @@ fun VirtualScreenViewerDialog(
         if (syncAllEnabled && canSyncAll) activeSyncTargets else listOf(account.packageName)
     }
 
-    // Tell background service ticker to pause polling this package while viewer is open
+    val useDirectSurfaceNow = isVirtualActive && preferDirectSurface && !directSurfaceFailed
+
+    // Tell background service ticker to pause polling this package while viewer is open,
+    // and guarantee Binder Surface detachment when viewer closes.
     DisposableEffect(account.packageName, isVirtualActive) {
         if (isVirtualActive) {
             VirtualDisplayManager.activeViewerPackage = account.packageName
@@ -195,14 +211,31 @@ fun VirtualScreenViewerDialog(
             if (VirtualDisplayManager.activeViewerPackage == account.packageName) {
                 VirtualDisplayManager.activeViewerPackage = null
             }
+            if (isVirtualActive) {
+                val pkgToDetach = account.packageName
+                val surfToRelease = attachedClientSurface
+                attachedClientSurface = null
+                directSurfaceActive = false
+                Thread {
+                    runCatching {
+                        kotlinx.coroutines.runBlocking {
+                            VirtualDisplayManager.detachDirectSurface(pkgToDetach)
+                        }
+                    }
+                    runCatching { surfToRelease?.release() }
+                }.start()
+            }
         }
     }
 
-    // Maps touch Offset inside a ContentScale.Fit box to normalized (0..1) coordinates on the bitmap itself
+    // Maps touch Offset inside a ContentScale.Fit box to normalized (0..1) coordinates on the display surface
     fun mapToNormalized(offset: Offset): Pair<Float, Float>? {
         val boxW = viewSize.width.toFloat()
         val boxH = viewSize.height.toFloat()
         if (boxW <= 0f || boxH <= 0f) return null
+        if (directSurfaceActive) {
+            return (offset.x / boxW).coerceIn(0f, 1f) to (offset.y / boxH).coerceIn(0f, 1f)
+        }
         val bmp = liveBitmap
         if (bmp == null || bmp.isRecycled || bmp.width <= 0 || bmp.height <= 0) {
             return (offset.x / boxW).coerceIn(0f, 1f) to (offset.y / boxH).coerceIn(0f, 1f)
@@ -217,9 +250,9 @@ fun VirtualScreenViewerDialog(
         return nx to ny
     }
 
-    // High-frequency live polling (~7-8 FPS) only while the interactive viewer is open
-    LaunchedEffect(account.packageName, isVirtualActive) {
-        if (!isVirtualActive) return@LaunchedEffect
+    // Fallback JPEG polling (~7-8 FPS) runs ONLY when direct zero-copy GPU Surface is not active.
+    LaunchedEffect(account.packageName, isVirtualActive, directSurfaceActive) {
+        if (!isVirtualActive || directSurfaceActive) return@LaunchedEffect
         while (isActive) {
             val frame = onFetchFrame(account.packageName)
             if (frame != null && !frame.isRecycled) {
@@ -361,21 +394,36 @@ fun VirtualScreenViewerDialog(
                             )
                             Surface(
                                 shape = RoundedCornerShape(6.dp),
-                                color = if (isVirtualActive) EmeraldContainer else SurfaceSlateHigh,
+                                color = when {
+                                    directSurfaceActive -> EmeraldContainer
+                                    isVirtualActive -> SurfaceSlateHigh
+                                    else -> SurfaceSlateHigh
+                                },
                                 border = BorderStroke(
                                     1.dp,
-                                    if (isVirtualActive) EmeraldPrimary.copy(alpha = 0.45f)
-                                    else WaffleBorder.copy(alpha = 0.35f)
+                                    when {
+                                        directSurfaceActive -> EmeraldPrimary.copy(alpha = 0.6f)
+                                        isVirtualActive -> CaramelLight.copy(alpha = 0.45f)
+                                        else -> WaffleBorder.copy(alpha = 0.35f)
+                                    }
                                 )
                             ) {
                                 Text(
-                                    text = if (isVirtualActive) "LIVE D$virtualDisplayId" else "พรีวิวจอลอย",
+                                    text = when {
+                                        directSurfaceActive -> "GPU D$virtualDisplayId"
+                                        isVirtualActive -> "JPEG D$virtualDisplayId"
+                                        else -> "พรีวิวจอลอย"
+                                    },
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         fontFamily = FontFamily.Monospace,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 10.sp
                                     ),
-                                    color = if (isVirtualActive) EmeraldPrimary else TextSecondary,
+                                    color = when {
+                                        directSurfaceActive -> EmeraldPrimary
+                                        isVirtualActive -> CaramelLight
+                                        else -> TextSecondary
+                                    },
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                 )
                             }
@@ -391,6 +439,51 @@ fun VirtualScreenViewerDialog(
                         )
                     }
                     if (isVirtualActive) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = if (preferDirectSurface && !directSurfaceFailed) EmeraldContainer else SurfaceSlateHigh,
+                            border = BorderStroke(
+                                1.dp,
+                                if (preferDirectSurface && !directSurfaceFailed) EmeraldPrimary.copy(alpha = 0.6f)
+                                else WaffleBorder.copy(alpha = 0.4f)
+                            ),
+                            modifier = Modifier
+                                .height(44.dp)
+                                .clickable {
+                                    val next = !preferDirectSurface
+                                    preferDirectSurface = next
+                                    if (next) {
+                                        directSurfaceFailed = false
+                                        sendStatus = "กำลังเชื่อม GPU Surface..."
+                                    } else {
+                                        val pkgToDetach = account.packageName
+                                        val surfToRelease = attachedClientSurface
+                                        attachedClientSurface = null
+                                        directSurfaceActive = false
+                                        surfaceScope.launch {
+                                            VirtualDisplayManager.detachDirectSurface(pkgToDetach)
+                                            runCatching { surfToRelease?.release() }
+                                        }
+                                        sendStatus = "สลับเป็นโหมด JPEG"
+                                    }
+                                }
+                                .testTag("viewer_surface_mode_button")
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 9.dp)
+                            ) {
+                                Text(
+                                    text = if (preferDirectSurface && !directSurfaceFailed) "GPU" else "JPEG",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = if (preferDirectSurface && !directSurfaceFailed) EmeraldPrimary else CaramelLight,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                         Surface(
                             shape = RoundedCornerShape(50),
                             color = if (blockCloneKeyboard) EmeraldContainer else SurfaceSlateHigh,
@@ -511,7 +604,9 @@ fun VirtualScreenViewerDialog(
                     contentAlignment = Alignment.Center
                 ) {
                     val bmpForRatio = liveBitmap
-                    val targetRatio = if (bmpForRatio != null && !bmpForRatio.isRecycled && bmpForRatio.width > 0 && bmpForRatio.height > 0) {
+                    val targetRatio = if (directSurfaceActive && directSurfaceSize.first > 0 && directSurfaceSize.second > 0) {
+                        directSurfaceSize.first.toFloat() / directSurfaceSize.second.toFloat()
+                    } else if (bmpForRatio != null && !bmpForRatio.isRecycled && bmpForRatio.width > 0 && bmpForRatio.height > 0) {
                         bmpForRatio.width.toFloat() / bmpForRatio.height.toFloat()
                     } else {
                         16f / 9f
@@ -536,7 +631,7 @@ fun VirtualScreenViewerDialog(
                             .clip(RoundedCornerShape(12.dp))
                             .background(Color(0xFF070403))
                             .onSizeChanged { viewSize = it }
-                            .pointerInput(isVirtualActive, viewSize, liveBitmap?.width, liveBitmap?.height) {
+                            .pointerInput(isVirtualActive, directSurfaceActive, directSurfaceSize, viewSize, liveBitmap?.width, liveBitmap?.height) {
                                 if (!isVirtualActive) return@pointerInput
                                 detectTapGestures { offset ->
                                     val coords = mapToNormalized(offset) ?: return@detectTapGestures
@@ -553,8 +648,10 @@ fun VirtualScreenViewerDialog(
                                         sendStatus = null
                                     }
                                     val targets = effectiveTargets()
-                                    val tw = liveBitmap?.width?.takeIf { it > 0 } ?: VirtualDisplayManager.DEFAULT_WIDTH
-                                    val th = liveBitmap?.height?.takeIf { it > 0 } ?: VirtualDisplayManager.DEFAULT_HEIGHT
+                                    val tw = if (directSurfaceActive) directSurfaceSize.first
+                                        else liveBitmap?.width?.takeIf { it > 0 } ?: VirtualDisplayManager.DEFAULT_WIDTH
+                                    val th = if (directSurfaceActive) directSurfaceSize.second
+                                        else liveBitmap?.height?.takeIf { it > 0 } ?: VirtualDisplayManager.DEFAULT_HEIGHT
                                     touchChannel.trySend {
                                         coroutineScope {
                                             targets.map { targetPkg ->
@@ -587,7 +684,7 @@ fun VirtualScreenViewerDialog(
                                     }
                                 }
                             }
-                            .pointerInput(isVirtualActive, viewSize, liveBitmap?.width, liveBitmap?.height) {
+                            .pointerInput(isVirtualActive, directSurfaceActive, directSurfaceSize, viewSize, liveBitmap?.width, liveBitmap?.height) {
                                 if (!isVirtualActive) return@pointerInput
                                 var downTime = 0L
                                 var lastMoveMs = 0L
@@ -602,8 +699,10 @@ fun VirtualScreenViewerDialog(
                                         lastTapOffset = start
                                         activeDragTargets = effectiveTargets()
                                         val targets = activeDragTargets
-                                        val tw = liveBitmap?.width?.takeIf { it > 0 } ?: VirtualDisplayManager.DEFAULT_WIDTH
-                                        val th = liveBitmap?.height?.takeIf { it > 0 } ?: VirtualDisplayManager.DEFAULT_HEIGHT
+                                        val tw = if (directSurfaceActive) directSurfaceSize.first
+                                            else liveBitmap?.width?.takeIf { it > 0 } ?: VirtualDisplayManager.DEFAULT_WIDTH
+                                        val th = if (directSurfaceActive) directSurfaceSize.second
+                                            else liveBitmap?.height?.takeIf { it > 0 } ?: VirtualDisplayManager.DEFAULT_HEIGHT
                                         val dt = downTime
                                         touchChannel.trySend {
                                             coroutineScope {
@@ -631,8 +730,10 @@ fun VirtualScreenViewerDialog(
                                         if (now - lastMoveMs >= 40L) {
                                             lastMoveMs = now
                                             val targets = activeDragTargets.ifEmpty { effectiveTargets() }
-                                            val tw = liveBitmap?.width?.takeIf { it > 0 } ?: VirtualDisplayManager.DEFAULT_WIDTH
-                                            val th = liveBitmap?.height?.takeIf { it > 0 } ?: VirtualDisplayManager.DEFAULT_HEIGHT
+                                            val tw = if (directSurfaceActive) directSurfaceSize.first
+                                                else liveBitmap?.width?.takeIf { it > 0 } ?: VirtualDisplayManager.DEFAULT_WIDTH
+                                            val th = if (directSurfaceActive) directSurfaceSize.second
+                                                else liveBitmap?.height?.takeIf { it > 0 } ?: VirtualDisplayManager.DEFAULT_HEIGHT
                                             val dt = downTime
                                             touchChannel.trySend {
                                                 coroutineScope {
@@ -656,8 +757,10 @@ fun VirtualScreenViewerDialog(
                                     onDragEnd = {
                                         val targets = activeDragTargets.ifEmpty { effectiveTargets() }
                                         activeDragTargets = emptyList()
-                                        val tw = liveBitmap?.width?.takeIf { it > 0 } ?: VirtualDisplayManager.DEFAULT_WIDTH
-                                        val th = liveBitmap?.height?.takeIf { it > 0 } ?: VirtualDisplayManager.DEFAULT_HEIGHT
+                                        val tw = if (directSurfaceActive) directSurfaceSize.first
+                                            else liveBitmap?.width?.takeIf { it > 0 } ?: VirtualDisplayManager.DEFAULT_WIDTH
+                                        val th = if (directSurfaceActive) directSurfaceSize.second
+                                            else liveBitmap?.height?.takeIf { it > 0 } ?: VirtualDisplayManager.DEFAULT_HEIGHT
                                         val dt = downTime
                                         val endCoords = lastCoords
                                         touchChannel.trySend {
@@ -681,8 +784,10 @@ fun VirtualScreenViewerDialog(
                                     onDragCancel = {
                                         val targets = activeDragTargets.ifEmpty { effectiveTargets() }
                                         activeDragTargets = emptyList()
-                                        val tw = liveBitmap?.width?.takeIf { it > 0 } ?: VirtualDisplayManager.DEFAULT_WIDTH
-                                        val th = liveBitmap?.height?.takeIf { it > 0 } ?: VirtualDisplayManager.DEFAULT_HEIGHT
+                                        val tw = if (directSurfaceActive) directSurfaceSize.first
+                                            else liveBitmap?.width?.takeIf { it > 0 } ?: VirtualDisplayManager.DEFAULT_WIDTH
+                                        val th = if (directSurfaceActive) directSurfaceSize.second
+                                            else liveBitmap?.height?.takeIf { it > 0 } ?: VirtualDisplayManager.DEFAULT_HEIGHT
                                         val dt = downTime
                                         val endCoords = lastCoords
                                         touchChannel.trySend {
@@ -707,35 +812,120 @@ fun VirtualScreenViewerDialog(
                             },
                         contentAlignment = Alignment.Center
                     ) {
-                        val bmp = liveBitmap
-                        if (bmp != null && !bmp.isRecycled) {
-                            Image(
-                                bitmap = bmp.asImageBitmap(),
-                                contentDescription = displayTitle,
-                                contentScale = ContentScale.Fit,
+                        // Zero-copy GPU Surface via Binder TextureView (falls back seamlessly to JPEG Bitmap if unavailable)
+                        if (useDirectSurfaceNow) {
+                            AndroidView(
+                                factory = { ctx ->
+                                    TextureView(ctx).apply {
+                                        isOpaque = true
+                                        surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                            override fun onSurfaceTextureAvailable(
+                                                st: SurfaceTexture,
+                                                w: Int,
+                                                h: Int
+                                            ) {
+                                                runCatching {
+                                                    st.setDefaultBufferSize(
+                                                        directSurfaceSize.first.coerceAtLeast(320),
+                                                        directSurfaceSize.second.coerceAtLeast(180)
+                                                    )
+                                                }
+                                                val surface = Surface(st)
+                                                attachedClientSurface = surface
+                                                val targetPkg = account.packageName
+                                                surfaceScope.launch {
+                                                    val res = VirtualDisplayManager.attachDirectSurface(
+                                                        context = ctx.applicationContext,
+                                                        packageName = targetPkg,
+                                                        surface = surface
+                                                    )
+                                                    if (res.attached) {
+                                                        if (attachedClientSurface !== surface) {
+                                                            VirtualDisplayManager.detachDirectSurface(targetPkg)
+                                                            runCatching { surface.release() }
+                                                            return@launch
+                                                        }
+                                                        runCatching {
+                                                            st.setDefaultBufferSize(res.width, res.height)
+                                                        }
+                                                        directSurfaceSize = res.width to res.height
+                                                        directSurfaceActive = true
+                                                        sendStatus = "GPU Surface ทำงานแล้ว (${res.width}×${res.height})"
+                                                    } else {
+                                                        if (attachedClientSurface === surface) {
+                                                            attachedClientSurface = null
+                                                        }
+                                                        runCatching { surface.release() }
+                                                        directSurfaceActive = false
+                                                        directSurfaceFailed = true
+                                                        sendStatus = "สลับใช้โหมด JPEG อัตโนมัติ"
+                                                    }
+                                                }
+                                            }
+
+                                            override fun onSurfaceTextureSizeChanged(
+                                                st: SurfaceTexture,
+                                                w: Int,
+                                                h: Int
+                                            ) {
+                                                // VirtualDisplay buffer size is driven by daemon display dimensions.
+                                            }
+
+                                            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                                val pkgToDetach = account.packageName
+                                                val surfToRelease = attachedClientSurface
+                                                attachedClientSurface = null
+                                                directSurfaceActive = false
+                                                Thread {
+                                                    runCatching {
+                                                        kotlinx.coroutines.runBlocking {
+                                                            VirtualDisplayManager.detachDirectSurface(pkgToDetach)
+                                                        }
+                                                    }
+                                                    runCatching { surfToRelease?.release() }
+                                                }.start()
+                                                return true
+                                            }
+
+                                            override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+                                        }
+                                    }
+                                },
                                 modifier = Modifier.fillMaxSize()
                             )
-                        } else {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.padding(16.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Monitor,
-                                    contentDescription = null,
-                                    tint = CaramelLight.copy(alpha = 0.6f),
-                                    modifier = Modifier.size(38.dp)
+                        }
+
+                        if (!directSurfaceActive) {
+                            val bmp = liveBitmap
+                            if (bmp != null && !bmp.isRecycled) {
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = displayTitle,
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.fillMaxSize()
                                 )
-                                Text(
-                                    text = if (isVirtualActive) {
-                                        "กำลังรอเฟรมภาพแรกจากจอ D$virtualDisplayId..."
-                                    } else {
-                                        "เปิดสวิตช์ Virtual Display แล้วกด Rejoin เพื่อดึงภาพสดและกดจอได้จากที่นี่"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = TextMuted
-                                )
+                            } else {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.padding(16.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Monitor,
+                                        contentDescription = null,
+                                        tint = CaramelLight.copy(alpha = 0.6f),
+                                        modifier = Modifier.size(38.dp)
+                                    )
+                                    Text(
+                                        text = if (isVirtualActive) {
+                                            "กำลังรอเฟรมภาพแรกจากจอ D$virtualDisplayId..."
+                                        } else {
+                                            "เปิดสวิตช์ Virtual Display แล้วกด Rejoin เพื่อดึงภาพสดและกดจอได้จากที่นี่"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextMuted
+                                    )
+                                }
                             }
                         }
 

@@ -5,10 +5,14 @@ import android.graphics.PixelFormat
 import android.hardware.display.VirtualDisplay
 import android.media.Image
 import android.media.ImageReader
+import android.os.Binder
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.IBinder
 import android.os.Looper
+import android.os.Parcel
 import android.os.SystemClock
 import android.system.Os
 import android.view.InputDevice
@@ -21,6 +25,7 @@ import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.lang.reflect.Method
+import java.security.MessageDigest
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -45,7 +50,14 @@ import java.util.concurrent.atomic.AtomicReference
 object RootVirtualDisplayDaemon {
 
     const val DEFAULT_PORT = 18082
-    const val PROTOCOL_VERSION = "v17"
+    const val PROTOCOL_VERSION = "v18"
+    const val BINDER_DESCRIPTOR = "com.example.system.IRootVirtualDisplaySurface"
+    const val TX_ATTACH_SURFACE = IBinder.FIRST_CALL_TRANSACTION + 1
+    const val TX_DETACH_SURFACE = IBinder.FIRST_CALL_TRANSACTION + 2
+    const val TX_GET_SESSION_INFO = IBinder.FIRST_CALL_TRANSACTION + 3
+    const val METHOD_REGISTER_BINDER = "register_daemon_binder"
+    const val EXTRA_TOKEN = "token"
+    const val EXTRA_BINDER = "binder"
     private const val SYSTEM_UID = 1000
     private const val SHELL_UID = 2000
     private val uidLock = Any()
@@ -62,6 +74,9 @@ object RootVirtualDisplayDaemon {
 
     @Volatile
     private var authToken: String = ""
+
+    @Volatile
+    private var targetAppPkg: String = ""
 
     private val running = AtomicBoolean(true)
     private val sessions = ConcurrentHashMap<String, DisplaySession>()
@@ -91,17 +106,90 @@ object RootVirtualDisplayDaemon {
         val dpi: Int,
         val imageReader: ImageReader,
         val virtualDisplay: VirtualDisplay?,
-        val releaseFn: () -> Unit
+        val releaseFn: () -> Unit,
+        val setSurfaceFn: ((Surface?) -> Boolean)? = null
     ) {
         val lastJpeg = AtomicReference<ByteArray?>(null)
         val lastFrameCrop = AtomicReference<IntArray?>(null)
         val lastFrameMs = AtomicReference(0L)
         private val captureLock = Any()
+        private val surfaceLock = Any()
+        @Volatile
+        private var attachedSurface: Surface? = null
+        private var attachedDeathToken: IBinder? = null
+        private var attachedDeathRecipient: IBinder.DeathRecipient? = null
         private var reusableRawBmp: Bitmap? = null
         private var reusableCropBmp: Bitmap? = null
         private var reusablePixels: IntArray? = null
         private var reusableRowBytes: ByteArray? = null
         private val reusableBaos = ByteArrayOutputStream(32 * 1024)
+
+        fun canAttachDirectSurface(): Boolean = setSurfaceFn != null || virtualDisplay != null
+
+        fun isDirectSurfaceAttached(): Boolean = attachedSurface != null
+
+        private fun applySurface(surface: Surface?): Boolean {
+            val fn = setSurfaceFn
+            if (fn != null) {
+                return runCatching { fn(surface) }.getOrDefault(false)
+            }
+            val vd = virtualDisplay ?: return false
+            return runCatching {
+                vd.setSurface(surface)
+                true
+            }.getOrDefault(false)
+        }
+
+        fun attachDirectSurface(surface: Surface?, deathToken: IBinder?): Boolean = synchronized(surfaceLock) {
+            if (surface == null || !surface.isValid || !canAttachDirectSurface()) {
+                runCatching { surface?.release() }
+                return@synchronized false
+            }
+            if (!applySurface(surface)) {
+                runCatching { surface.release() }
+                return@synchronized false
+            }
+            val oldSurface = attachedSurface
+            val oldToken = attachedDeathToken
+            val oldRecipient = attachedDeathRecipient
+            attachedSurface = surface
+            attachedDeathToken = null
+            attachedDeathRecipient = null
+            if (oldToken != null && oldRecipient != null) {
+                runCatching { oldToken.unlinkToDeath(oldRecipient, 0) }
+            }
+            if (oldSurface != null && oldSurface !== surface) {
+                runCatching { oldSurface.release() }
+            }
+            if (deathToken != null) {
+                val recipient = IBinder.DeathRecipient {
+                    detachDirectSurface()
+                }
+                val linked = runCatching {
+                    deathToken.linkToDeath(recipient, 0)
+                    true
+                }.getOrDefault(false)
+                if (linked) {
+                    attachedDeathToken = deathToken
+                    attachedDeathRecipient = recipient
+                }
+            }
+            true
+        }
+
+        fun detachDirectSurface() = synchronized(surfaceLock) {
+            val oldSurface = attachedSurface ?: return@synchronized
+            val oldToken = attachedDeathToken
+            val oldRecipient = attachedDeathRecipient
+            attachedSurface = null
+            attachedDeathToken = null
+            attachedDeathRecipient = null
+            if (oldToken != null && oldRecipient != null) {
+                runCatching { oldToken.unlinkToDeath(oldRecipient, 0) }
+            }
+            runCatching { applySurface(imageReader.surface) }
+            runCatching { oldSurface.release() }
+        }
 
         fun isAlive(): Boolean {
             return try {
@@ -130,6 +218,10 @@ object RootVirtualDisplayDaemon {
         }
 
         fun captureLatestJpegWithCrop(quality: Int = 65): Pair<ByteArray, IntArray>? = synchronized(captureLock) {
+            // Skip ImageReader polling while a direct zero-copy GPU Surface is attached.
+            if (attachedSurface != null) {
+                return@synchronized cachedFrameWithCrop()
+            }
             val nowMs = System.currentTimeMillis()
             val prevMs = lastFrameMs.get()
             if (prevMs > 0L && (nowMs - prevMs) < MIN_FRAME_ENCODE_INTERVAL_MS) {
@@ -254,6 +346,7 @@ object RootVirtualDisplayDaemon {
         }
 
         fun close() {
+            detachDirectSurface()
             lastJpeg.set(null)
             lastFrameCrop.set(null)
             lastFrameMs.set(0L)
@@ -298,6 +391,8 @@ object RootVirtualDisplayDaemon {
         val preferredPort = args.firstOrNull()?.toIntOrNull()?.takeIf { it in 1024..65535 } ?: DEFAULT_PORT
         authToken = System.getenv("ICE_VDISP_TOKEN")?.trim()?.takeIf { it.isNotEmpty() }
             ?: args.getOrNull(1)?.trim().orEmpty()
+        targetAppPkg = System.getenv("ICE_VDISP_APP_PKG")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: args.getOrNull(2)?.trim().orEmpty()
         var server: ServerSocket? = null
         var boundPort = -1
         var lastBindErr: Throwable? = null
@@ -319,7 +414,8 @@ object RootVirtualDisplayDaemon {
             if (server == null || boundPort <= 0) {
                 throw lastBindErr ?: IllegalStateException("No free loopback port in $DEFAULT_PORT..${DEFAULT_PORT + 17}")
             }
-            println("READY $PROTOCOL_VERSION $boundPort host=${loopbackIpv4.hostAddress} uid=${Os.getuid()} euid=${Os.geteuid()} sdk=${Build.VERSION.SDK_INT} ctx=${cachedSystemContext != null}")
+            val binderPushed = if (targetAppPkg.isNotEmpty()) pushBinderToApp(targetAppPkg) else false
+            println("READY $PROTOCOL_VERSION $boundPort host=${loopbackIpv4.hostAddress} uid=${Os.getuid()} euid=${Os.geteuid()} sdk=${Build.VERSION.SDK_INT} ctx=${cachedSystemContext != null} binder=$binderPushed")
             System.out.flush()
             while (running.get()) {
                 val client = try {
@@ -375,12 +471,12 @@ object RootVirtualDisplayDaemon {
             val cmd = parts[0].uppercase()
 
             if (cmd == "PING") {
-                val authState = if (authToken.isEmpty() || suppliedToken == authToken) "AUTH_OK" else "AUTH_FAIL"
+                val authState = if (authToken.isEmpty() || tokenMatches(suppliedToken)) "AUTH_OK" else "AUTH_FAIL"
                 writeLine(output, "PONG $PROTOCOL_VERSION ${sessions.size} $authState")
                 return
             }
 
-            if (authToken.isNotEmpty() && suppliedToken != authToken) {
+            if (authToken.isNotEmpty() && !tokenMatches(suppliedToken)) {
                 writeLine(output, "ERR unauthorized")
                 return
             }
@@ -549,6 +645,17 @@ object RootVirtualDisplayDaemon {
                         configureDisplayNoDecorsFullscreen(session.displayId)
                     }
                     writeLine(output, "OK")
+                }
+
+                "PUSH_BINDER" -> {
+                    val requestedPkg = parts.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() } ?: targetAppPkg
+                    if (requestedPkg.isEmpty()) {
+                        writeLine(output, "ERR missing_pkg")
+                        return
+                    }
+                    targetAppPkg = requestedPkg
+                    val ok = pushBinderToApp(requestedPkg)
+                    writeLine(output, if (ok) "OK" else "ERR push_failed")
                 }
 
                 "SHUTDOWN" -> {
@@ -863,6 +970,21 @@ object RootVirtualDisplayDaemon {
         }
         if (createdDisplayId <= 0) return null
 
+        val setSurfaceFn: (Surface?) -> Boolean = { newSurface ->
+            try {
+                val m = idm.javaClass.methods.firstOrNull {
+                    it.name == "setVirtualDisplaySurface" && it.parameterTypes.size == 2
+                }
+                if (m != null) {
+                    m.invoke(idm, dmgCb, newSurface)
+                    true
+                } else {
+                    false
+                }
+            } catch (_: Throwable) {
+                false
+            }
+        }
         val releaseFn = {
             runCatching {
                 val rel = idm.javaClass.methods.firstOrNull {
@@ -880,7 +1002,8 @@ object RootVirtualDisplayDaemon {
             dpi = dpi,
             imageReader = reader,
             virtualDisplay = null,
-            releaseFn = releaseFn
+            releaseFn = releaseFn,
+            setSurfaceFn = setSurfaceFn
         )
     }
 
@@ -1445,5 +1568,214 @@ object RootVirtualDisplayDaemon {
     private fun writeLine(output: DataOutputStream, text: String) {
         output.write((text + "\n").toByteArray(StandardCharsets.UTF_8))
         output.flush()
+    }
+
+    private fun tokenMatches(supplied: String): Boolean {
+        val expected = authToken
+        if (expected.isEmpty()) return true
+        return MessageDigest.isEqual(
+            expected.toByteArray(StandardCharsets.UTF_8),
+            supplied.toByteArray(StandardCharsets.UTF_8)
+        )
+    }
+
+    /**
+     * Strong Binder endpoint exposed to the Ice Cream app process via [VirtualDisplayBinderProvider].
+     * Enables direct zero-copy GPU [Surface] attach/detach without JPEG encoding or socket copies.
+     */
+    private val daemonBinder: IBinder = object : Binder() {
+        override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+            if (code != TX_ATTACH_SURFACE && code != TX_DETACH_SURFACE && code != TX_GET_SESSION_INFO) {
+                return super.onTransact(code, data, reply, flags)
+            }
+            data.enforceInterface(BINDER_DESCRIPTOR)
+            val suppliedToken = data.readString().orEmpty()
+            if (authToken.isNotEmpty() && !tokenMatches(suppliedToken)) {
+                reply?.writeException(SecurityException("Unauthorized vdisp binder token"))
+                return true
+            }
+            val key = data.readString().orEmpty()
+            when (code) {
+                TX_ATTACH_SURFACE -> {
+                    val deathToken = runCatching { data.readStrongBinder() }.getOrNull()
+                    val hasSurface = data.readInt() != 0
+                    val incomingSurface = if (hasSurface) {
+                        runCatching { Surface.CREATOR.createFromParcel(data) }.getOrNull()
+                    } else null
+                    val session = sessions[key]
+                    if (session == null || incomingSurface == null) {
+                        runCatching { incomingSurface?.release() }
+                        reply?.writeNoException()
+                        reply?.writeInt(0)
+                        reply?.writeInt(0)
+                        reply?.writeInt(0)
+                        return true
+                    }
+                    val ok = session.attachDirectSurface(incomingSurface, deathToken)
+                    reply?.writeNoException()
+                    reply?.writeInt(if (ok) 1 else 0)
+                    reply?.writeInt(session.width)
+                    reply?.writeInt(session.height)
+                    return true
+                }
+
+                TX_DETACH_SURFACE -> {
+                    sessions[key]?.detachDirectSurface()
+                    reply?.writeNoException()
+                    reply?.writeInt(1)
+                    return true
+                }
+
+                TX_GET_SESSION_INFO -> {
+                    val session = sessions[key]
+                    reply?.writeNoException()
+                    if (session == null) {
+                        reply?.writeInt(0)
+                        reply?.writeInt(0)
+                        reply?.writeInt(0)
+                        reply?.writeInt(0)
+                    } else {
+                        reply?.writeInt(1)
+                        reply?.writeInt(session.width)
+                        reply?.writeInt(session.height)
+                        reply?.writeInt(if (session.canAttachDirectSurface()) 1 else 0)
+                    }
+                    return true
+                }
+            }
+            return super.onTransact(code, data, reply, flags)
+        }
+    }
+
+    /**
+     * Pushes [daemonBinder] into the app's [VirtualDisplayBinderProvider] using
+     * `IActivityManager.getContentProviderExternal`, which works on Android 10–15
+     * from both uid 1000 (system) and uid 2000 (shell).
+     */
+    private fun pushBinderToApp(appPkg: String): Boolean {
+        if (appPkg.isBlank() || !appPkg.matches(Regex("^[A-Za-z0-9._]+$"))) return false
+        val authority = "$appPkg.vdisp.binder"
+        val realUid = runCatching { Os.getuid() }.getOrDefault(-1)
+        val execPush: () -> Boolean = {
+            var am: Any? = null
+            val providerToken = Binder()
+            var acquired = false
+            try {
+                val amCls = Class.forName("android.app.ActivityManager")
+                am = amCls.getMethod("getService").invoke(null) ?: return@execPush false
+                val holder = invokeGetContentProviderExternal(am, authority, providerToken) ?: return@execPush false
+                acquired = true
+                val provider = holder.javaClass.getField("provider").get(holder) ?: return@execPush false
+                val euid = runCatching { Os.geteuid() }.getOrDefault(realUid)
+                val callingPkg = when (euid) {
+                    SYSTEM_UID -> "android"
+                    SHELL_UID -> "com.android.shell"
+                    else -> appPkg
+                }
+                val extras = Bundle().apply {
+                    putString(EXTRA_TOKEN, authToken)
+                    putBinder(EXTRA_BINDER, daemonBinder)
+                }
+                val res = invokeProviderCall(provider, callingPkg, authority, METHOD_REGISTER_BINDER, extras)
+                res?.getBoolean("ok", false) == true
+            } catch (_: Throwable) {
+                false
+            } finally {
+                if (acquired && am != null) {
+                    runCatching {
+                        val m = am.javaClass.methods.firstOrNull {
+                            it.name == "removeContentProviderExternal" && it.parameterTypes.size == 2
+                        }
+                        m?.invoke(am, authority, providerToken)
+                    }
+                }
+            }
+        }
+        return if (realUid == 0) {
+            withEffectiveUid(SYSTEM_UID, execPush)
+        } else {
+            execPush()
+        }
+    }
+
+    private fun invokeGetContentProviderExternal(am: Any, authority: String, token: IBinder): Any? {
+        for (m in am.javaClass.methods.filter { it.name == "getContentProviderExternal" }) {
+            val pt = m.parameterTypes
+            val res = runCatching {
+                when {
+                    // Android 10+: (String name, int userId, IBinder token, String tag)
+                    pt.size == 4 && pt[0] == String::class.java && pt[1] == Int::class.javaPrimitiveType ->
+                        m.invoke(am, authority, 0, token, "ice_vdisp")
+                    // Android 9: (String name, int userId, IBinder token)
+                    pt.size == 3 && pt[0] == String::class.java && pt[1] == Int::class.javaPrimitiveType ->
+                        m.invoke(am, authority, 0, token)
+                    else -> null
+                }
+            }.getOrNull()
+            if (res != null) return res
+        }
+        return null
+    }
+
+    private fun invokeProviderCall(
+        provider: Any,
+        callingPkg: String,
+        authority: String,
+        method: String,
+        extras: Bundle
+    ): Bundle? {
+        val methods = provider.javaClass.methods.filter { it.name == "call" }
+        // Android 12+ (API 31+): call(AttributionSource, String authority, String method, String arg, Bundle extras)
+        if (Build.VERSION.SDK_INT >= 31) {
+            val attrSource = runCatching {
+                val cls = Class.forName("android.content.AttributionSource")
+                val builderCls = Class.forName("android.content.AttributionSource\$Builder")
+                val b = builderCls.getConstructor(Int::class.javaPrimitiveType).newInstance(Os.geteuid())
+                builderCls.getMethod("setPackageName", String::class.java).invoke(b, callingPkg)
+                builderCls.getMethod("build").invoke(b)
+            }.getOrNull()
+            if (attrSource != null) {
+                for (m in methods) {
+                    val pt = m.parameterTypes
+                    if (pt.size == 5 && pt[0].name == "android.content.AttributionSource") {
+                        val res = runCatching {
+                            m.invoke(provider, attrSource, authority, method, null, extras) as? Bundle
+                        }.getOrNull()
+                        if (res != null) return res
+                    }
+                }
+            }
+        }
+        // Android 11 (API 30): call(String callingPkg, String attributionTag, String authority, String method, String arg, Bundle extras)
+        for (m in methods) {
+            val pt = m.parameterTypes
+            if (pt.size == 6 && pt.take(5).all { it == String::class.java }) {
+                val res = runCatching {
+                    m.invoke(provider, callingPkg, null, authority, method, null, extras) as? Bundle
+                }.getOrNull()
+                if (res != null) return res
+            }
+        }
+        // Android 10 (API 29): call(String callingPkg, String authority, String method, String arg, Bundle extras)
+        for (m in methods) {
+            val pt = m.parameterTypes
+            if (pt.size == 5 && pt.take(4).all { it == String::class.java }) {
+                val res = runCatching {
+                    m.invoke(provider, callingPkg, authority, method, null, extras) as? Bundle
+                }.getOrNull()
+                if (res != null) return res
+            }
+        }
+        // Android 9 (API 28): call(String callingPkg, String method, String arg, Bundle extras)
+        for (m in methods) {
+            val pt = m.parameterTypes
+            if (pt.size == 4 && pt.take(3).all { it == String::class.java }) {
+                val res = runCatching {
+                    m.invoke(provider, callingPkg, method, null, extras) as? Bundle
+                }.getOrNull()
+                if (res != null) return res
+            }
+        }
+        return null
     }
 }

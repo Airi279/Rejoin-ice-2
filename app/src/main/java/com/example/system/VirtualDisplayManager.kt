@@ -3,7 +3,11 @@ package com.example.system
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.Binder
+import android.os.IBinder
+import android.os.Parcel
 import android.view.MotionEvent
+import android.view.Surface
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
@@ -17,6 +21,7 @@ import java.io.DataOutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 
 /**
  * Client wrapper communicating over loopback (127.0.0.1) with [RootVirtualDisplayDaemon].
@@ -26,11 +31,31 @@ object VirtualDisplayManager {
     const val DEFAULT_WIDTH = 640
     const val DEFAULT_HEIGHT = 360
     const val DEFAULT_DPI = 160
+    const val METHOD_REGISTER_BINDER = RootVirtualDisplayDaemon.METHOD_REGISTER_BINDER
+    const val EXTRA_TOKEN = RootVirtualDisplayDaemon.EXTRA_TOKEN
+    const val EXTRA_BINDER = RootVirtualDisplayDaemon.EXTRA_BINDER
+    private const val BINDER_DESCRIPTOR = RootVirtualDisplayDaemon.BINDER_DESCRIPTOR
+    private const val TX_ATTACH_SURFACE = RootVirtualDisplayDaemon.TX_ATTACH_SURFACE
+    private const val TX_DETACH_SURFACE = RootVirtualDisplayDaemon.TX_DETACH_SURFACE
     private const val PORT = RootVirtualDisplayDaemon.DEFAULT_PORT
     private const val EXPECTED_PROTO = RootVirtualDisplayDaemon.PROTOCOL_VERSION
 
+    data class DirectSurfaceResult(
+        val attached: Boolean,
+        val width: Int = DEFAULT_WIDTH,
+        val height: Int = DEFAULT_HEIGHT
+    )
+
     private val daemonMutex = Mutex()
     private val imeHideInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val clientDeathToken: IBinder = Binder()
+    private val directSurfacePackages = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    @Volatile
+    private var daemonBinder: IBinder? = null
+
+    @Volatile
+    private var daemonDeathRecipient: IBinder.DeathRecipient? = null
 
     @Volatile
     var activeViewerPackage: String? = null
@@ -48,6 +73,110 @@ object VirtualDisplayManager {
     private var lastPingReply: String = ""
 
     private val lastCropRects = java.util.concurrent.ConcurrentHashMap<String, IntArray>()
+
+    fun verifyBinderToken(context: Context, suppliedToken: String): Boolean {
+        val expected = getOrCreateToken(context)
+        if (expected.isEmpty() || suppliedToken.isEmpty()) return false
+        return MessageDigest.isEqual(
+            expected.toByteArray(StandardCharsets.UTF_8),
+            suppliedToken.toByteArray(StandardCharsets.UTF_8)
+        )
+    }
+
+    fun onDaemonBinderReceived(binder: IBinder?) {
+        val prevBinder = daemonBinder
+        val prevRecipient = daemonDeathRecipient
+        if (prevBinder != null && prevRecipient != null) {
+            runCatching { prevBinder.unlinkToDeath(prevRecipient, 0) }
+        }
+        daemonBinder = binder
+        daemonDeathRecipient = null
+        if (binder != null && binder.isBinderAlive) {
+            val recipient = IBinder.DeathRecipient {
+                if (daemonBinder === binder) {
+                    daemonBinder = null
+                    daemonDeathRecipient = null
+                    directSurfacePackages.clear()
+                }
+            }
+            if (runCatching { binder.linkToDeath(recipient, 0); true }.getOrDefault(false)) {
+                daemonDeathRecipient = recipient
+            }
+        }
+    }
+
+    suspend fun ensureDaemonBinder(context: Context): IBinder? = withContext(Dispatchers.IO) {
+        daemonBinder?.takeIf { it.isBinderAlive }?.let { return@withContext it }
+        getOrCreateToken(context)
+        val reply = sendLine("PUSH_BINDER ${context.packageName}", connectTimeoutMs = 1500, readTimeoutMs = 3000)
+        if (reply == "OK") {
+            repeat(12) {
+                daemonBinder?.takeIf { it.isBinderAlive }?.let { return@withContext it }
+                delay(50L)
+            }
+        }
+        daemonBinder?.takeIf { it.isBinderAlive }
+    }
+
+    suspend fun attachDirectSurface(
+        context: Context,
+        packageName: String,
+        surface: Surface
+    ): DirectSurfaceResult = withContext(Dispatchers.IO) {
+        if (!surface.isValid) return@withContext DirectSurfaceResult(false)
+        val binder = ensureDaemonBinder(context) ?: return@withContext DirectSurfaceResult(false)
+        val token = getOrCreateToken(context)
+        val key = sanitizeKey(packageName)
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        try {
+            data.writeInterfaceToken(BINDER_DESCRIPTOR)
+            data.writeString(token)
+            data.writeString(key)
+            data.writeStrongBinder(clientDeathToken)
+            data.writeInt(1)
+            surface.writeToParcel(data, 0)
+            val sent = binder.transact(TX_ATTACH_SURFACE, data, reply, 0)
+            if (!sent) return@withContext DirectSurfaceResult(false)
+            reply.readException()
+            val ok = reply.readInt() == 1
+            val w = reply.readInt().takeIf { it > 0 } ?: DEFAULT_WIDTH
+            val h = reply.readInt().takeIf { it > 0 } ?: DEFAULT_HEIGHT
+            if (ok) {
+                directSurfacePackages.add(key)
+            } else {
+                directSurfacePackages.remove(key)
+            }
+            DirectSurfaceResult(attached = ok, width = w, height = h)
+        } catch (_: Throwable) {
+            directSurfacePackages.remove(key)
+            DirectSurfaceResult(false)
+        } finally {
+            data.recycle()
+            reply.recycle()
+        }
+    }
+
+    suspend fun detachDirectSurface(packageName: String) = withContext(Dispatchers.IO) {
+        val key = sanitizeKey(packageName)
+        directSurfacePackages.remove(key)
+        val binder = daemonBinder?.takeIf { it.isBinderAlive } ?: return@withContext
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        try {
+            data.writeInterfaceToken(BINDER_DESCRIPTOR)
+            data.writeString(authToken)
+            data.writeString(key)
+            if (binder.transact(TX_DETACH_SURFACE, data, reply, 0)) {
+                reply.readException()
+            }
+        } catch (_: Throwable) {
+            // Daemon may have exited or reset; client surface cleanup continues safely.
+        } finally {
+            data.recycle()
+            reply.recycle()
+        }
+    }
 
     private fun getOrCreateToken(context: Context?): String {
         authToken.takeIf { it.isNotEmpty() }?.let { return it }
@@ -184,6 +313,7 @@ object VirtualDisplayManager {
             val apkPath = context.applicationInfo.sourceDir
             val qApk = "'" + apkPath.replace("'", "'\"'\"'") + "'"
             val qTok = "'" + token.replace("'", "'\"'\"'") + "'"
+            val qAppPkg = "'" + context.packageName.replace("'", "'\"'\"'") + "'"
             val daemonClass = RootVirtualDisplayDaemon::class.java.name
             val appProc = if (java.io.File("/system/bin/app_process64").exists()) {
                 "/system/bin/app_process64"
@@ -201,8 +331,9 @@ object VirtualDisplayManager {
                 "cat > $runScript <<'ICE_EOF'\n" +
                     "#!/system/bin/sh\n" +
                     "export ICE_VDISP_TOKEN=$qTok\n" +
+                    "export ICE_VDISP_APP_PKG=$qAppPkg\n" +
                     "export CLASSPATH=$qApk\n" +
-                    "exec $appProc /system/bin $daemonClass $PORT $qTok\n" +
+                    "exec $appProc /system/bin $daemonClass $PORT $qTok $qAppPkg\n" +
                     "ICE_EOF\n" +
                     "chmod 755 $runScript"
             val startCmd =
@@ -315,15 +446,18 @@ object VirtualDisplayManager {
 
     suspend fun destroyDisplay(packageName: String) = withContext(Dispatchers.IO) {
         val key = sanitizeKey(packageName)
+        directSurfacePackages.remove(key)
         lastCropRects.remove(key)
         sendLine("DESTROY $key")
         Unit
     }
 
     suspend fun destroyAllDisplays() = withContext(Dispatchers.IO) {
+        directSurfacePackages.clear()
         lastCropRects.clear()
         sendLine("DESTROY_ALL")
         sendLine("SHUTDOWN")
+        onDaemonBinderReceived(null)
         Unit
     }
 
@@ -379,7 +513,7 @@ object VirtualDisplayManager {
         height: Int = DEFAULT_HEIGHT
     ): Boolean = withContext(Dispatchers.IO) {
         val key = sanitizeKey(packageName)
-        val crop = lastCropRects[key]
+        val crop = if (directSurfacePackages.contains(key)) null else lastCropRects[key]
         val nx = normX.coerceIn(0f, 1f)
         val ny = normY.coerceIn(0f, 1f)
         val x = if (crop != null && crop.size == 4) crop[0] + nx * (crop[2] - crop[0]) else nx * width
@@ -413,7 +547,7 @@ object VirtualDisplayManager {
         height: Int = DEFAULT_HEIGHT
     ): Boolean = withContext(Dispatchers.IO) {
         val key = sanitizeKey(packageName)
-        val crop = lastCropRects[key]
+        val crop = if (directSurfacePackages.contains(key)) null else lastCropRects[key]
         val nx1 = normX1.coerceIn(0f, 1f)
         val ny1 = normY1.coerceIn(0f, 1f)
         val nx2 = normX2.coerceIn(0f, 1f)
