@@ -101,7 +101,7 @@ object BinaryXmlEditor {
         var valueData: Int
     )
 
-    private sealed class XmlChunk(val type: Int, val lineNumber: Int, val comment: Int) {
+    private sealed class XmlChunk(val type: Int, val lineNumber: Int, var comment: Int) {
         class StartNamespace(line: Int, comment: Int, var prefix: Int, var uri: Int) :
             XmlChunk(RES_XML_START_NAMESPACE_TYPE, line, comment)
 
