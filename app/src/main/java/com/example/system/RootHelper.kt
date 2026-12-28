@@ -1058,6 +1058,8 @@ object RootHelper {
                 append("am stack move-task ").append(taskId).append(' ').append(sameDisplayFsStack).append(" true >/dev/null 2>&1 || ")
                 append("cmd activity stack move-task ").append(taskId).append(' ').append(sameDisplayFsStack).append(" true >/dev/null 2>&1 || true; ")
             }
+            append("am task resizeable ").append(taskId).append(" 2 >/dev/null 2>&1 || ")
+            append("cmd activity task resizeable ").append(taskId).append(" 2 >/dev/null 2>&1 || true; ")
             append("am task set-windowing-mode ").append(taskId).append(" 1 >/dev/null 2>&1 || ")
             append("cmd activity task set-windowing-mode ").append(taskId).append(" 1 >/dev/null 2>&1 || true; ")
             append("am task resize ").append(taskId).append(" 0 0 ").append(width).append(' ').append(height).append(" 2>&1 || ")

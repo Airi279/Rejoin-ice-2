@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import com.android.apksig.ApkSigner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -34,6 +35,7 @@ import java.util.TimeZone
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
+import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 data class CloneOptions(
@@ -179,6 +181,85 @@ object ApkClonerHelper {
 
     suspend fun inspectApkUri(context: Context, uri: Uri): SourceApkInfo? =
         withContext(Dispatchers.IO) {
+            var displayName = ""
+            var sizeBytes = -1L
+            runCatching {
+                context.contentResolver.query(
+                    uri,
+                    arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
+                            displayName = cursor.getString(nameIdx).orEmpty()
+                        }
+                        val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                        if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                            sizeBytes = cursor.getLong(sizeIdx)
+                        }
+                    }
+                }
+            }
+
+            // Fast path: stream only AndroidManifest.xml without copying the whole APK to disk
+            val streamInfo = runCatching {
+                val maxManifestBytes = 4 * 1024 * 1024
+                var manifestBytes: ByteArray? = null
+                context.contentResolver.openInputStream(uri)?.use { raw ->
+                    ZipInputStream(raw.buffered(64 * 1024)).use { zis ->
+                        while (true) {
+                            val entry = zis.nextEntry ?: break
+                            if (entry.name == "AndroidManifest.xml") {
+                                val out = ByteArrayOutputStream()
+                                val buf = ByteArray(16 * 1024)
+                                var total = 0
+                                while (true) {
+                                    val n = zis.read(buf)
+                                    if (n <= 0) break
+                                    total += n
+                                    if (total > maxManifestBytes) break
+                                    out.write(buf, 0, n)
+                                }
+                                if (total in 8..maxManifestBytes) {
+                                    manifestBytes = out.toByteArray()
+                                }
+                                break
+                            }
+                            zis.closeEntry()
+                        }
+                    }
+                }
+                manifestBytes?.let { BinaryXmlEditor.extractManifestInfo(it) }
+            }.getOrNull()
+
+            if (streamInfo != null) {
+                val fileFallbackLabel = displayName
+                    .removeSuffix(".apk")
+                    .removeSuffix(".APK")
+                    .trim()
+                val resolvedLabel = streamInfo.label
+                    .takeIf { it.isNotBlank() && !it.startsWith("@") }
+                    ?: fileFallbackLabel.ifBlank { streamInfo.packageName }
+                return@withContext SourceApkInfo(
+                    packageName = streamInfo.packageName,
+                    label = resolvedLabel,
+                    versionName = streamInfo.versionName,
+                    versionCode = streamInfo.versionCode,
+                    sizeMb = if (sizeBytes > 0L) sizeBytes / (1024L * 1024L) else 0L,
+                    isSplit = false
+                )
+            }
+
+            // Fallback path for unusual APKs: only copy when file size is reasonable and storage allows
+            val maxFallbackBytes = 180L * 1024L * 1024L
+            val usableSpace = runCatching { context.cacheDir.usableSpace }.getOrDefault(0L)
+            if (sizeBytes > maxFallbackBytes || (sizeBytes > 0L && usableSpace in 1 until (sizeBytes * 2L + 64L * 1024L * 1024L))) {
+                return@withContext null
+            }
+
             val tempDir = File(context.cacheDir, "apk_inspect_tmp").apply { mkdirs() }
             val tmpFile = File(tempDir, "inspect_${System.currentTimeMillis()}.apk")
             try {
@@ -216,7 +297,6 @@ object ApkClonerHelper {
                 null
             } finally {
                 runCatching { tmpFile.delete() }
-                runCatching { tempDir.deleteRecursively() }
             }
         }
 

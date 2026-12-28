@@ -2,6 +2,7 @@ package com.example.system
 
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.hardware.display.VirtualDisplay
 import android.media.Image
 import android.media.ImageReader
@@ -50,7 +51,7 @@ import java.util.concurrent.atomic.AtomicReference
 object RootVirtualDisplayDaemon {
 
     const val DEFAULT_PORT = 18082
-    const val PROTOCOL_VERSION = "v20"
+    const val PROTOCOL_VERSION = "v21"
     const val BINDER_DESCRIPTOR = "com.example.system.IRootVirtualDisplaySurface"
     const val TX_ATTACH_SURFACE = 2 // IBinder.FIRST_CALL_TRANSACTION + 1
     const val TX_DETACH_SURFACE = 3 // IBinder.FIRST_CALL_TRANSACTION + 2
@@ -754,7 +755,11 @@ object RootVirtualDisplayDaemon {
                         return
                     }
                     configureDisplayNoDecorsFullscreen(session.displayId)
-                    val taskOk = if (taskId > 0) forceTaskFullscreenViaBinder(taskId) else true
+                    val taskOk = if (taskId > 0) {
+                        val fsOk = forceTaskFullscreenViaBinder(taskId)
+                        val rsOk = resizeTaskViaBinder(taskId, 0, 0, session.width, session.height)
+                        fsOk || rsOk
+                    } else true
                     writeLine(output, if (taskOk) "OK" else "FALLBACK")
                 }
 
@@ -1670,6 +1675,43 @@ object RootVirtualDisplayDaemon {
                         pt.size == 2 && pt[0] == Int::class.javaPrimitiveType &&
                             pt[1] == Int::class.javaPrimitiveType ->
                             runCatching { m.invoke(iface, taskId, 1); true }.getOrDefault(false)
+                        else -> false
+                    }
+                    if (invoked) return true
+                }
+            }
+            false
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun resizeTaskViaBinder(taskId: Int, left: Int, top: Int, right: Int, bottom: Int): Boolean {
+        if (taskId <= 0 || right <= left || bottom <= top) return false
+        val rect = Rect(left, top, right, bottom)
+        val serviceCandidates = listOf(
+            "activity_task" to "android.app.IActivityTaskManager\$Stub",
+            "activity" to "android.app.IActivityManager\$Stub"
+        )
+        return try {
+            val sm = Class.forName("android.os.ServiceManager")
+            val getSvc = sm.getMethod("getService", String::class.java)
+            for ((svcName, stubName) in serviceCandidates) {
+                val binder = runCatching { getSvc.invoke(null, svcName) as? android.os.IBinder }.getOrNull() ?: continue
+                val iface = runCatching {
+                    val stub = Class.forName(stubName)
+                    stub.getMethod("asInterface", android.os.IBinder::class.java).invoke(null, binder)
+                }.getOrNull() ?: continue
+                val methods = iface.javaClass.methods.filter { it.name == "resizeTask" }
+                for (m in methods) {
+                    val pt = m.parameterTypes
+                    val invoked = when {
+                        pt.size == 3 && pt[0] == Int::class.javaPrimitiveType &&
+                            pt[1] == Rect::class.java && pt[2] == Int::class.javaPrimitiveType ->
+                            runCatching { m.invoke(iface, taskId, rect, 0); true }.getOrDefault(false)
+                        pt.size == 2 && pt[0] == Int::class.javaPrimitiveType &&
+                            pt[1] == Rect::class.java ->
+                            runCatching { m.invoke(iface, taskId, rect); true }.getOrDefault(false)
                         else -> false
                     }
                     if (invoked) return true

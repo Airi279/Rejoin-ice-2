@@ -64,6 +64,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -179,7 +180,7 @@ fun RejoinMonitorScreen(
     }
     var logsExpanded by remember { mutableStateOf(false) }
     var viewingPackage by remember { mutableStateOf<String?>(null) }
-    var showApkInstaller by remember { mutableStateOf(false) }
+    var showApkInstaller by rememberSaveable { mutableStateOf(false) }
     var showSamplePreview by remember { mutableStateOf(true) }
     val isSamplePreviewActive = enabledAccounts.isEmpty() && showSamplePreview
     val demoRuntimeStates = remember(isSamplePreviewActive, nowMs / 1000L) {

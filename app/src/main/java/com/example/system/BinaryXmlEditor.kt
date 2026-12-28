@@ -24,6 +24,13 @@ data class ManifestPatchResult(
     val permissionsRewritten: Int
 )
 
+data class ManifestBasicInfo(
+    val packageName: String,
+    val label: String,
+    val versionName: String,
+    val versionCode: Int
+)
+
 /**
  * Pure-Kotlin Android Binary XML (AXML) editor for AndroidManifest.xml.
  * Supports UTF-8 and UTF-16 string pools, preserves styles, keeps resource-mapped
@@ -269,17 +276,69 @@ object BinaryXmlEditor {
         }
     }
 
-    fun extractOriginalPackage(rawBytes: ByteArray): String? {
+    fun extractOriginalPackage(rawBytes: ByteArray): String? =
+        extractManifestInfo(rawBytes)?.packageName
+
+    fun extractManifestInfo(rawBytes: ByteArray): ManifestBasicInfo? {
         return runCatching {
             val parsed = parseAxml(rawBytes)
+            val strings = parsed.strings
+            val resIds = parsed.resIds
+
+            fun readStringAttr(elem: XmlChunk.StartElement, nsUriMatchesAndroid: Boolean, name: String, resId: Int?): String? {
+                val attr = elem.attrs.firstOrNull { a ->
+                    val nsOk = if (nsUriMatchesAndroid) {
+                        a.ns >= 0 && strings.getOrNull(a.ns) == ANDROID_NS_URI
+                    } else {
+                        a.ns == -1
+                    }
+                    if (!nsOk) return@firstOrNull false
+                    val matchesRes = resId != null && a.name in resIds.indices && resIds[a.name] == resId
+                    val matchesName = a.name in strings.indices && strings[a.name] == name
+                    matchesRes || matchesName
+                } ?: return null
+                return when {
+                    attr.valueType == TYPE_STRING && attr.valueData in strings.indices -> strings[attr.valueData]
+                    attr.rawValue in strings.indices -> strings[attr.rawValue]
+                    else -> null
+                }
+            }
+
+            fun readIntAttr(elem: XmlChunk.StartElement, name: String, resId: Int): Int {
+                val attr = elem.attrs.firstOrNull { a ->
+                    val nsOk = a.ns >= 0 && strings.getOrNull(a.ns) == ANDROID_NS_URI
+                    if (!nsOk) return@firstOrNull false
+                    val matchesRes = a.name in resIds.indices && resIds[a.name] == resId
+                    val matchesName = a.name in strings.indices && strings[a.name] == name
+                    matchesRes || matchesName
+                } ?: return 0
+                return if (attr.valueType == TYPE_INT_DEC) attr.valueData else 0
+            }
+
             val manifest = parsed.chunks.firstOrNull {
-                it is XmlChunk.StartElement && parsed.strings.getOrNull(it.name) == "manifest"
+                it is XmlChunk.StartElement && strings.getOrNull(it.name) == "manifest"
             } as? XmlChunk.StartElement ?: return null
-            val pkgAttr = manifest.attrs.firstOrNull {
-                it.ns == -1 && parsed.strings.getOrNull(it.name) == "package"
-            } ?: return null
-            if (pkgAttr.valueType == TYPE_STRING) parsed.strings.getOrNull(pkgAttr.valueData)
-            else parsed.strings.getOrNull(pkgAttr.rawValue)
+
+            val pkg = readStringAttr(manifest, nsUriMatchesAndroid = false, name = "package", resId = null)
+                ?.trim().orEmpty()
+            if (pkg.isEmpty()) return null
+
+            val versionName = readStringAttr(manifest, nsUriMatchesAndroid = true, name = "versionName", resId = ATTR_VERSION_NAME).orEmpty()
+            val versionCode = readIntAttr(manifest, name = "versionCode", resId = ATTR_VERSION_CODE)
+
+            val appElem = parsed.chunks.firstOrNull {
+                it is XmlChunk.StartElement && strings.getOrNull(it.name) == "application"
+            } as? XmlChunk.StartElement
+            val literalLabel = appElem?.let {
+                readStringAttr(it, nsUriMatchesAndroid = true, name = "label", resId = ATTR_LABEL)
+            }?.trim().orEmpty()
+
+            ManifestBasicInfo(
+                packageName = pkg,
+                label = literalLabel,
+                versionName = versionName,
+                versionCode = versionCode
+            )
         }.getOrNull()
     }
 

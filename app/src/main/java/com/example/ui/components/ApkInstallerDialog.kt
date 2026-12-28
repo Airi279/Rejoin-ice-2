@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -48,6 +49,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,6 +69,8 @@ import com.example.ui.theme.AmberContainer
 import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.BgObsidian
 import com.example.ui.theme.CaramelLight
+import com.example.ui.theme.CrimsonContainer
+import com.example.ui.theme.CrimsonError
 import com.example.ui.theme.EmeraldContainer
 import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.OnAccentDark
@@ -89,35 +93,38 @@ fun ApkInstallerDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var activeTab by remember { mutableIntStateOf(0) } // 0 = โคลนแอป, 1 = ติดตั้ง APK
+    var activeTab by rememberSaveable { mutableIntStateOf(0) } // 0 = โคลนแอป, 1 = ติดตั้ง APK
+    var pickerError by remember { mutableStateOf<String?>(null) }
 
     // --- Tab 1: Existing APK installer state ---
-    var apkUrl by remember { mutableStateOf("") }
-    var stopAndRescan by remember { mutableStateOf(true) }
-    var uninstallFirst by remember { mutableStateOf(false) }
+    var apkUrl by rememberSaveable { mutableStateOf("") }
+    var stopAndRescan by rememberSaveable { mutableStateOf(true) }
+    var uninstallFirst by rememberSaveable { mutableStateOf(false) }
 
     val installPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         if (uris.isNotEmpty()) {
+            pickerError = null
             onInstallFromUris(uris, stopAndRescan, uninstallFirst)
         }
     }
 
     // --- Tab 0: App Cloner state ---
-    var sourceUri by remember { mutableStateOf<Uri?>(null) }
-    var sourceAppPkg by remember { mutableStateOf<String?>(null) }
+    var sourceUriString by rememberSaveable { mutableStateOf<String?>(null) }
+    val sourceUri: Uri? = sourceUriString?.let { runCatching { Uri.parse(it) }.getOrNull() }
+    var sourceAppPkg by rememberSaveable { mutableStateOf<String?>(null) }
     var sourceInfo by remember { mutableStateOf<SourceApkInfo?>(null) }
     var installedApps by remember { mutableStateOf<List<InstalledAppCandidate>>(emptyList()) }
     var appMenuExpanded by remember { mutableStateOf(false) }
     var isInspectingSource by remember { mutableStateOf(false) }
 
-    var packagePrefix by remember { mutableStateOf("com.roblox.clon") }
-    var appNamePrefix by remember { mutableStateOf("Roblox") }
-    var cloneCountText by remember { mutableStateOf("1") }
-    var startIndexText by remember { mutableStateOf("1") }
-    var versionNameText by remember { mutableStateOf("") }
-    var versionCodeText by remember { mutableStateOf("") }
+    var packagePrefix by rememberSaveable { mutableStateOf("com.roblox.clon") }
+    var appNamePrefix by rememberSaveable { mutableStateOf("Roblox") }
+    var cloneCountText by rememberSaveable { mutableStateOf("1") }
+    var startIndexText by rememberSaveable { mutableStateOf("1") }
+    var versionNameText by rememberSaveable { mutableStateOf("") }
+    var versionCodeText by rememberSaveable { mutableStateOf("") }
     var enableFreeform by remember { mutableStateOf(true) }
     var enableBlackTab by remember { mutableStateOf(true) }
     var freeformWidthText by remember { mutableStateOf("640") }
@@ -132,28 +139,43 @@ fun ApkInstallerDialog(
         installedApps = ApkClonerHelper.listClonableInstalledApps(context)
     }
 
-    val cloneSourcePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            sourceUri = uri
-            sourceAppPkg = null
-            isInspectingSource = true
-            scope.launch {
-                val info = ApkClonerHelper.inspectApkUri(context, uri)
-                sourceInfo = info
-                if (info != null) {
-                    if (info.label.isNotBlank()) appNamePrefix = info.label
-                    if (info.packageName.isNotBlank()) {
-                        packagePrefix = "${info.packageName.trimEnd('.')}.clon"
-                    }
-                    versionNameText = info.versionName
-                    versionCodeText = if (info.versionCode > 0) info.versionCode.toString() else ""
+    fun handlePickedCloneUri(uri: Uri?) {
+        if (uri == null) return
+        pickerError = null
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        }
+        sourceUriString = uri.toString()
+        sourceAppPkg = null
+        sourceInfo = null
+        isInspectingSource = true
+        scope.launch {
+            val info = runCatching { ApkClonerHelper.inspectApkUri(context, uri) }.getOrNull()
+            sourceInfo = info
+            if (info != null) {
+                if (info.label.isNotBlank()) appNamePrefix = info.label
+                if (info.packageName.isNotBlank()) {
+                    packagePrefix = "${info.packageName.trimEnd('.')}.clon"
                 }
-                isInspectingSource = false
+                versionNameText = info.versionName
+                versionCodeText = if (info.versionCode > 0) info.versionCode.toString() else ""
+            } else {
+                pickerError = "อ่านข้อมูลจากไฟล์ APK ที่เลือกไม่ได้ (ไฟล์อาจเสียหรือเข้าถึงไม่ได้) กรุณาลองเลือกใหม่ หรือใช้ปุ่ม \"แอปในเครื่อง\""
             }
+            isInspectingSource = false
         }
     }
+
+    val cloneSourcePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri -> handlePickedCloneUri(uri) }
+
+    val cloneSourceFallbackPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri -> handlePickedCloneUri(uri) }
 
     val parsedCount = cloneCountText.toIntOrNull()?.coerceIn(1, 20) ?: 1
     val parsedStart = startIndexText.toIntOrNull()?.coerceIn(1, 999) ?: 1
@@ -257,7 +279,16 @@ fun ApkInstallerDialog(
                     ) {
                         OutlinedButton(
                             onClick = {
-                                cloneSourcePicker.launch(arrayOf("application/vnd.android.package-archive", "*/*"))
+                                pickerError = null
+                                try {
+                                    cloneSourcePicker.launch(arrayOf("application/vnd.android.package-archive", "*/*"))
+                                } catch (_: Throwable) {
+                                    try {
+                                        cloneSourceFallbackPicker.launch("*/*")
+                                    } catch (e: Throwable) {
+                                        pickerError = "เปิดตัวเลือกไฟล์ในเครื่องไม่ได้ (${e.javaClass.simpleName}) กรุณาใช้ปุ่ม \"แอปในเครื่อง\""
+                                    }
+                                }
                             },
                             enabled = !isInstalling && !isInspectingSource,
                             shape = RoundedCornerShape(10.dp),
@@ -323,7 +354,8 @@ fun ApkInstallerDialog(
                                         },
                                         onClick = {
                                             appMenuExpanded = false
-                                            sourceUri = null
+                                            pickerError = null
+                                            sourceUriString = null
                                             sourceAppPkg = app.packageName
                                             isInspectingSource = true
                                             scope.launch {
@@ -569,7 +601,12 @@ fun ApkInstallerDialog(
 
                     OutlinedButton(
                         onClick = {
-                            installPickerLauncher.launch(arrayOf("application/vnd.android.package-archive", "*/*"))
+                            pickerError = null
+                            try {
+                                installPickerLauncher.launch(arrayOf("application/vnd.android.package-archive", "*/*"))
+                            } catch (e: Throwable) {
+                                pickerError = "เปิดตัวเลือกไฟล์ในเครื่องไม่ได้ (${e.javaClass.simpleName})"
+                            }
                         },
                         enabled = !isInstalling,
                         shape = RoundedCornerShape(12.dp),
@@ -639,6 +676,22 @@ fun ApkInstallerDialog(
                                 modifier = Modifier.padding(start = 48.dp)
                             )
                         }
+                    }
+                }
+
+                if (!pickerError.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = CrimsonContainer.copy(alpha = 0.75f),
+                        border = BorderStroke(1.dp, CrimsonError.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = pickerError.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CrimsonError,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
                     }
                 }
 

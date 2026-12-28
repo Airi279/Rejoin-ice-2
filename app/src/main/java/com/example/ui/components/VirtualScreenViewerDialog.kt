@@ -101,6 +101,7 @@ import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.zIndex
 import com.example.data.CloneAccount
 import com.example.data.CloneResourceMetrics
+import com.example.system.RootHelper
 import com.example.system.VirtualDisplayManager
 import com.example.ui.theme.BgObsidian
 import com.example.ui.theme.CaramelDeep
@@ -1458,9 +1459,13 @@ fun VirtualScreenViewerDialog(
                                 val targets = effectiveTargets()
                                 touchChannel.trySend {
                                     coroutineScope {
+                                        val vdW = directSurfaceSize.first.coerceAtLeast(320)
+                                        val vdH = directSurfaceSize.second.coerceAtLeast(180)
                                         targets.forEach { targetPkg ->
                                             launch {
+                                                val dispId = if (targetPkg == account.packageName) (virtualDisplayId ?: -1) else -1
                                                 VirtualDisplayManager.forceFullscreen(targetPkg)
+                                                RootHelper.ensureTaskFullscreenOnDisplay(targetPkg, vdW, vdH, dispId)
                                             }
                                         }
                                     }

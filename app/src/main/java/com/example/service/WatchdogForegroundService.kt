@@ -2539,6 +2539,13 @@ class WatchdogForegroundService : Service() {
                                 WatchdogRuntimeHub.updateScreenThumbnails(mapOf(pkg to bmp))
                             }
                         }
+                        delay(4_500L)
+                        RootHelper.ensureTaskFullscreenOnDisplay(pkg, vdW, vdH, dispIdForFs)
+                        if (!WatchdogRuntimeHub.isPreviewPaused.value && WatchdogRuntimeHub.isAppInForeground.value) {
+                            VirtualDisplayManager.fetchFrame(pkg, quality = 40)?.let { bmp ->
+                                WatchdogRuntimeHub.updateScreenThumbnails(mapOf(pkg to bmp))
+                            }
+                        }
                     }
                 }.onFailure { err ->
                     WatchdogRuntimeHub.addLog(
