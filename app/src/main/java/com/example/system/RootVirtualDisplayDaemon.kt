@@ -51,7 +51,7 @@ import java.util.concurrent.atomic.AtomicReference
 object RootVirtualDisplayDaemon {
 
     const val DEFAULT_PORT = 18082
-    const val PROTOCOL_VERSION = "v21"
+    const val PROTOCOL_VERSION = "v22"
     const val BINDER_DESCRIPTOR = "com.example.system.IRootVirtualDisplaySurface"
     const val TX_ATTACH_SURFACE = 2 // IBinder.FIRST_CALL_TRANSACTION + 1
     const val TX_DETACH_SURFACE = 3 // IBinder.FIRST_CALL_TRANSACTION + 2
@@ -375,33 +375,8 @@ object RootVirtualDisplayDaemon {
                     } else {
                         return@synchronized cachedFrameWithCrop()
                     }
-                    // Refresh cached visible game-window bounds at most once every 6.5s across all displays
-                    refreshWindowCropsIfNeeded()
+                    // Always return the full raw virtual display frame without cropping so App Cloner's title bar [N] - □ × stays completely visible
                     val appliedCrop = intArrayOf(0, 0, imgW, imgH)
-                    val targetCrop = cropRectByDisplay[displayId]
-                    if (targetCrop != null && targetCrop.size == 4) {
-                        val cl = targetCrop[0].coerceIn(0, imgW - 1)
-                        val ct = targetCrop[1].coerceIn(0, imgH - 1)
-                        val cr = targetCrop[2].coerceIn(cl + 1, imgW)
-                        val cb = targetCrop[3].coerceIn(ct + 1, imgH)
-                        val cw = cr - cl
-                        val ch = cb - ct
-                        val coversAlmostAll = cw * ch >= (imgW * imgH * 96L / 100L)
-                        if (cw >= 40 && ch >= 24 && !coversAlmostAll) {
-                            val neededCropPx = cw * ch
-                            val cropPx = reusablePixels?.takeIf { it.size >= neededCropPx }
-                                ?: IntArray(neededCropPx).also { reusablePixels = it }
-                            finalBmp.getPixels(cropPx, 0, cw, cl, ct, cw, ch)
-                            val croppedBmp = ensureBitmap(reusableCropBmp, cw, ch)
-                            reusableCropBmp = croppedBmp
-                            croppedBmp.setPixels(cropPx, 0, cw, 0, 0, cw, ch)
-                            finalBmp = croppedBmp
-                            appliedCrop[0] = cl
-                            appliedCrop[1] = ct
-                            appliedCrop[2] = cr
-                            appliedCrop[3] = cb
-                        }
-                    }
                     reusableBaos.reset()
                     finalBmp.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(30, 90), reusableBaos)
                     val bytes = reusableBaos.toByteArray()
