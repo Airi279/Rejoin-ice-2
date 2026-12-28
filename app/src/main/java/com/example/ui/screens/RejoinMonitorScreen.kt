@@ -35,15 +35,18 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Monitor
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Visibility
@@ -87,6 +90,7 @@ import com.example.data.WatchdogSettings
 import com.example.ui.components.CaramelPillButton
 import com.example.ui.components.MeltingChocolateDripHeader
 import com.example.ui.components.SundaeCard
+import com.example.system.CloneOptions
 import com.example.ui.components.ApkInstallerDialog
 import com.example.ui.components.VirtualScreenViewerDialog
 import com.example.ui.theme.AmberContainer
@@ -121,6 +125,7 @@ fun RejoinMonitorScreen(
     virtualDisplayIds: Map<String, Int>,
     virtualDisplayStatus: String = "",
     isPreviewPaused: Boolean = false,
+    isBlackTabShowing: Boolean = false,
     settings: WatchdogSettings,
     isWatchdogRunning: Boolean,
     isOpenOnlyRunning: Boolean = false,
@@ -136,6 +141,7 @@ fun RejoinMonitorScreen(
     onToggleOpenAllNoRejoin: () -> Unit = {},
     onToggleVirtualDisplays: (Boolean) -> Unit = {},
     onTogglePreviewPaused: () -> Unit = {},
+    onToggleBlackTab: () -> Unit = {},
     onCycleVirtualResolution: () -> Unit = {},
     onRejoinSingle: (String) -> Unit,
     onStopSingle: (String) -> Unit,
@@ -147,6 +153,7 @@ fun RejoinMonitorScreen(
     apkInstallProgress: String? = null,
     onInstallApkUris: (List<Uri>, Boolean, Boolean) -> Unit = { _, _, _ -> },
     onInstallApkUrl: (String, Boolean, Boolean) -> Unit = { _, _, _ -> },
+    onCloneApk: (Uri?, String?, CloneOptions) -> Unit = { _, _, _ -> },
     onFetchVirtualFrame: suspend (String) -> Bitmap? = { null },
     onSendVirtualTap: (String, Float, Float) -> Unit = { _, _, _ -> },
     onSendVirtualSwipe: (String, Float, Float, Float, Float) -> Unit = { _, _, _, _, _ -> },
@@ -443,7 +450,7 @@ fun RejoinMonitorScreen(
                         modifier = Modifier.testTag("go_to_accounts_button")
                     )
                     ToolbarPillButton(
-                        text = if (isInstallingApk) "กำลังติดตั้ง..." else "ติดตั้งตัวโคลน",
+                        text = if (isInstallingApk) "กำลังโคลน..." else "โคลน",
                         icon = Icons.Outlined.CloudDownload,
                         containerColor = SurfaceSlateHigh,
                         contentColor = EmeraldPrimary,
@@ -687,6 +694,7 @@ fun RejoinMonitorScreen(
                                 thumbnail = if (isDemo) demoThumbnails[account.packageName] else screenThumbnails[account.packageName],
                                 thumbnailCapturedMs = if (isDemo) nowMs - 2_000L else (thumbnailTimestamps[account.packageName] ?: 0L),
                                 isPreviewPaused = isPreviewPaused,
+                                showBlackTab = isBlackTabShowing,
                                 nowMs = nowMs,
                                 onOpenViewer = { viewingPackage = account.packageName },
                                 onStop = { if (!isDemo) onStopSingle(account.packageName) },
@@ -845,6 +853,7 @@ fun RejoinMonitorScreen(
             progressText = apkInstallProgress,
             onInstallFromUris = onInstallApkUris,
             onInstallFromUrl = onInstallApkUrl,
+            onCloneApk = onCloneApk,
             onDismiss = { showApkInstaller = false }
         )
     }
@@ -964,6 +973,7 @@ private fun SessionGridCard(
     thumbnail: Bitmap?,
     thumbnailCapturedMs: Long,
     isPreviewPaused: Boolean = false,
+    showBlackTab: Boolean = true,
     nowMs: Long,
     onOpenViewer: () -> Unit,
     onStop: () -> Unit,
@@ -1004,7 +1014,7 @@ private fun SessionGridCard(
     val cpuLine = "CPU ${metrics?.cpuPercent?.let { String.format(Locale.US, "%.1f%%", it) } ?: "--%"}"
     val ramLine = "RAM ${metrics?.ramMb?.let { "$it MB" } ?: "-- MB"}"
 
-    var menuExpanded by remember { mutableStateOf(false) }
+    var isFolded by remember(account.packageName) { mutableStateOf(false) }
 
     Surface(
         modifier = modifier,
@@ -1013,10 +1023,12 @@ private fun SessionGridCard(
         border = BorderStroke(1.dp, accentColor.copy(alpha = 0.42f))
     ) {
         Column(
-            modifier = Modifier.padding(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
-            // 1) Top Row: Clone name • STATUS + overflow menu
+            // 1) Top Row: Clone name • STATUS + [—] [□] [✕]
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1037,7 +1049,7 @@ private fun SessionGridCard(
                         text = "$titleName • $shortTag",
                         style = MaterialTheme.typography.labelMedium.copy(
                             fontWeight = FontWeight.Bold,
-                            fontSize = 11.5.sp
+                            fontSize = 11.sp
                         ),
                         color = accentColor,
                         maxLines = 1,
@@ -1045,63 +1057,49 @@ private fun SessionGridCard(
                     )
                 }
 
-                Box {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = SurfaceSlateHigh,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(start = 6.dp)
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(28.dp)
-                            .clickable { menuExpanded = true }
+                            .size(24.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(if (isFolded) Color(0xFF33261E) else SurfaceSlateHigh)
+                            .clickable { isFolded = !isFolded }
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.MoreVert,
-                                contentDescription = "เมนูจอนี้",
-                                tint = TextPrimary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
+                        Icon(
+                            imageVector = if (isFolded) Icons.Rounded.ExpandMore else Icons.Rounded.Remove,
+                            contentDescription = if (isFolded) "กางจอ" else "พับจอ",
+                            tint = if (isFolded) CaramelLight else TextPrimary,
+                            modifier = Modifier.size(14.dp)
+                        )
                     }
-                    DropdownMenu(
-                        expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false },
-                        containerColor = SurfaceSlateHigh
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(SurfaceSlateHigh)
+                            .clickable(onClick = onOpenViewer)
                     ) {
-                        DropdownMenuItem(
-                            text = { Text("Rejoin / เปิดจอนี้", color = TextPrimary) },
-                            leadingIcon = { Icon(Icons.Rounded.Refresh, null, tint = CaramelLight) },
-                            onClick = {
-                                menuExpanded = false
-                                onRejoin()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("หยุดจอนี้ (Stop)", color = CrimsonError) },
-                            leadingIcon = { Icon(Icons.Rounded.Stop, null, tint = CrimsonError) },
-                            onClick = {
-                                menuExpanded = false
-                                onStop()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("จัดเรียงหน้าต่าง (Tile)", color = TextPrimary) },
-                            leadingIcon = { Icon(Icons.Rounded.GridView, null, tint = CaramelLight) },
-                            onClick = {
-                                menuExpanded = false
-                                onTileWindows()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("จัดการบัญชี", color = TextPrimary) },
-                            leadingIcon = { Icon(Icons.Outlined.ManageAccounts, null, tint = TextSecondary) },
-                            onClick = {
-                                menuExpanded = false
-                                onGoToAccounts()
-                            }
+                        Icon(
+                            imageVector = Icons.Rounded.OpenInFull,
+                            contentDescription = "ขยาย",
+                            tint = EmeraldPrimary,
+                            modifier = Modifier.size(12.dp)
                         )
                     }
                 }
             }
+
+            if (!isFolded) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
 
             // 2) Inner status strip pill
             Surface(
@@ -1308,6 +1306,8 @@ private fun SessionGridCard(
                             maxLines = 1
                         )
                     }
+                }
+            }
                 }
             }
         }

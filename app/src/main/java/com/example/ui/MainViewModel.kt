@@ -36,8 +36,10 @@ import com.example.data.WorkerSlotState
 import com.example.data.WorkerStatusSnapshot
 import com.example.service.WatchdogForegroundService
 import com.example.service.WatchdogRuntimeHub
+import com.example.system.ApkClonerHelper
 import com.example.system.ApkInstallerHelper
 import com.example.system.AutoexecInstaller
+import com.example.system.CloneOptions
 import com.example.system.CookieParser
 import com.example.system.CookieValidator
 import com.example.system.FirebaseVaultClient
@@ -100,6 +102,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val virtualDisplayIds = WatchdogRuntimeHub.virtualDisplayIds
     val virtualDisplayStatus = WatchdogRuntimeHub.virtualDisplayStatus
     val isPreviewPaused = WatchdogRuntimeHub.isPreviewPaused
+    val showCloneBlackTab = WatchdogRuntimeHub.showCloneBlackTab
 
     private val _nowMs = MutableStateFlow(System.currentTimeMillis())
     val nowMs: StateFlow<Long> = _nowMs.asStateFlow()
@@ -446,19 +449,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         updateVirtualDisplayResolution(next)
     }
 
+    fun toggleBlackTab() {
+        val next = !WatchdogRuntimeHub.showCloneBlackTab.value
+        WatchdogRuntimeHub.setShowCloneBlackTab(next)
+        emitMessage(
+            if (next) "เปิดแท็บดำบนจอโคลนแล้ว (พับจอ / ขยาย / ปิด)"
+            else "ปิดแท็บดำบนจอโคลนแล้ว"
+        )
+    }
+
     fun togglePreviewPaused() {
         val nextPaused = !WatchdogRuntimeHub.isPreviewPaused.value
         WatchdogRuntimeHub.setPreviewPaused(nextPaused)
         if (nextPaused) {
-            emitMessage("พักภาพพรีวิวแล้ว (ลดภาระเครื่อง • ระบบเฝ้าดูยังทำงานต่อ)")
+            emitMessage("พักภาพพรีวิวแล้ว (ปล่อย Surface ลดภาระเครื่อง • ระบบเฝ้าดูยังทำงานต่อ)")
+            viewModelScope.launch(Dispatchers.IO) {
+                VirtualDisplayManager.pauseAllDisplays(excludePackage = VirtualDisplayManager.activeViewerPackage)
+            }
         } else {
             emitMessage("เปิดภาพพรีวิวสดแล้ว กำลังดึงภาพล่าสุด...")
             viewModelScope.launch(Dispatchers.IO) {
+                VirtualDisplayManager.resumeAllDisplays()
                 val vMap = WatchdogRuntimeHub.virtualDisplayIds.value
+                val viewerPkg = VirtualDisplayManager.activeViewerPackage
                 if (vMap.isNotEmpty()) {
                     val captured = LinkedHashMap<String, Bitmap>(vMap.size)
                     vMap.keys.forEach { pkg ->
-                        VirtualDisplayManager.fetchFrame(pkg, quality = 60)?.let { bmp ->
+                        if (pkg == viewerPkg) return@forEach
+                        VirtualDisplayManager.fetchFrame(pkg, quality = 40)?.let { bmp ->
                             captured[pkg] = bmp
                         }
                     }
@@ -661,7 +679,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         next.optPeriodicGc &&
                         next.optStripTexturesAndClothing &&
                         next.optStripWorldLighting &&
-                        next.optClearCache &&
                         next.optDisableAnimations &&
                         next.optScaleDisplay &&
                         next.optDisableOverlayPulse &&
@@ -923,7 +940,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     potatoMode = s.optPotatoMode,
                     periodicGc = s.optPeriodicGc,
                     stripTexturesAndClothing = s.optStripTexturesAndClothing,
-                    stripWorldLighting = s.optStripWorldLighting
+                    stripWorldLighting = s.optStripWorldLighting,
+                    slowHeartbeat = s.optSlowHeartbeat,
+                    hideCoreGuiAndReassert3d = s.optHideCoreGuiAndReassert3d
                 )
                 _autoexecFolders.value = res.updatedFolders
                 if (res.successCount > 0) {
@@ -986,7 +1005,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     potatoMode = s.optPotatoMode,
                     periodicGc = s.optPeriodicGc,
                     stripTexturesAndClothing = s.optStripTexturesAndClothing,
-                    stripWorldLighting = s.optStripWorldLighting
+                    stripWorldLighting = s.optStripWorldLighting,
+                    slowHeartbeat = s.optSlowHeartbeat,
+                    hideCoreGuiAndReassert3d = s.optHideCoreGuiAndReassert3d
                 )
                 _autoexecFolders.value = installRes.updatedFolders
 
@@ -1373,7 +1394,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             potatoMode = s.optPotatoMode,
             periodicGc = s.optPeriodicGc,
             stripTexturesAndClothing = s.optStripTexturesAndClothing,
-            stripWorldLighting = s.optStripWorldLighting
+            stripWorldLighting = s.optStripWorldLighting,
+            slowHeartbeat = s.optSlowHeartbeat,
+            hideCoreGuiAndReassert3d = s.optHideCoreGuiAndReassert3d
         )
         val clipboard = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(ClipData.newPlainText("rejoin_heartbeat_txt", script))
@@ -1442,7 +1465,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             remoteCfg.optPotatoMode != s.optPotatoMode ||
                             remoteCfg.optPeriodicGc != s.optPeriodicGc ||
                             remoteCfg.optStripTexturesAndClothing != s.optStripTexturesAndClothing ||
-                            remoteCfg.optStripWorldLighting != s.optStripWorldLighting
+                            remoteCfg.optStripWorldLighting != s.optStripWorldLighting ||
+                            remoteCfg.optSlowHeartbeat != s.optSlowHeartbeat ||
+                            remoteCfg.optHideCoreGuiAndReassert3d != s.optHideCoreGuiAndReassert3d
                         val incomingPlaceId = remoteCfg.defaultPlaceId.filter { it.isDigit() }.take(32)
                         val incomingVipLink = remoteCfg.defaultVipLink.trim().take(512)
                         repository.updateSettings { current ->
@@ -1474,6 +1499,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 customUserScript = remoteCfg.customUserScript,
                                 defaultPlaceId = incomingPlaceId.ifBlank { current.defaultPlaceId },
                                 defaultVipLink = incomingVipLink.ifBlank { current.defaultVipLink },
+                                autoSendOnRequest = remoteCfg.autoSendOnRequest,
                                 lastAppliedRemoteConfigMs = remoteCfg.updatedAtMs
                             )
                         }
@@ -1523,9 +1549,56 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setAutoSendOnRequest(enabled: Boolean) {
         viewModelScope.launch {
             repository.updateSettings { it.copy(autoSendOnRequest = enabled) }
+            val s = repository.settingsFlow.first()
+            var synced = false
+            if (s.deviceMode == DeviceMode.MASTER && s.isSyncConfigured) {
+                val baseRemote = FirebaseVaultClient.fetchRemoteConfig(s.firebaseDbUrl, s.syncPasscode)
+                    .getOrNull()
+                    ?: RemoteCloudConfig(
+                        checkIntervalSec = s.checkIntervalSec,
+                        disconnectTimeoutSec = s.disconnectTimeoutSec,
+                        launchDelaySec = s.launchDelaySec,
+                        autoTileWindows = s.autoTileWindows,
+                        autoLowGraphics = s.autoLowGraphics,
+                        autoMuteAudio = s.autoMuteAudio,
+                        ultraLowMode = s.ultraLowMode,
+                        optDisable3dRender = s.optDisable3dRender,
+                        optFpsCapEnabled = s.optFpsCapEnabled,
+                        optFpsCapValue = s.optFpsCapValue,
+                        optPotatoMode = s.optPotatoMode,
+                        optPeriodicGc = s.optPeriodicGc,
+                        optClearCache = s.optClearCache,
+                        optDisableAnimations = s.optDisableAnimations,
+                        optScaleDisplay = s.optScaleDisplay,
+                        optDisplayDpi = s.optDisplayDpi,
+                        optLightWatchdog = s.optLightWatchdog,
+                        optStripTexturesAndClothing = s.optStripTexturesAndClothing,
+                        optStripWorldLighting = s.optStripWorldLighting,
+                        optDisableOverlayPulse = s.optDisableOverlayPulse,
+                        optSlowOverlayStats = s.optSlowOverlayStats,
+                        optSlowHeartbeat = s.optSlowHeartbeat,
+                        optLockRefreshRate = s.optLockRefreshRate,
+                        optHideCoreGuiAndReassert3d = s.optHideCoreGuiAndReassert3d,
+                        customUserScript = s.customUserScript,
+                        defaultPlaceId = s.defaultPlaceId,
+                        defaultVipLink = s.defaultVipLink
+                    )
+                synced = FirebaseVaultClient.pushRemoteConfig(
+                    s.firebaseDbUrl,
+                    s.syncPasscode,
+                    baseRemote.copy(
+                        autoSendOnRequest = enabled,
+                        updatedAtMs = System.currentTimeMillis()
+                    )
+                ).isSuccess
+            }
             emitMessage(
-                if (enabled) "เปิดส่งคุกกี้อัตโนมัติเมื่อเครื่องรองขอมาแล้ว"
-                else "ปิดส่งอัตโนมัติ — กดส่งเองเมื่อพร้อม"
+                when {
+                    enabled && synced -> "เปิดส่งคุกกี้อัตโนมัติและซิงก์ไปเครื่องรองแล้ว"
+                    enabled -> "เปิดส่งคุกกี้อัตโนมัติเมื่อเครื่องรองขอมาแล้ว"
+                    synced -> "ปิดส่งอัตโนมัติและซิงก์ไปเครื่องรองแล้ว — กดส่งเองเมื่อพร้อม"
+                    else -> "ปิดส่งอัตโนมัติ — กดส่งเองเมื่อพร้อม"
+                }
             )
         }
     }
@@ -1830,9 +1903,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _isBusy.value = true
             try {
                 if (targetId != "ANY") {
-                    FirebaseVaultClient.pushDeliveryEntry(s.firebaseDbUrl, s.syncPasscode, targetId, entry)
+                    val pushRes = FirebaseVaultClient.pushDeliveryEntry(s.firebaseDbUrl, s.syncPasscode, targetId, entry)
+                    if (pushRes.isFailure) {
+                        emitMessage("ส่งคุกกี้เข้าคิวไม่สำเร็จ: ${pushRes.exceptionOrNull()?.message}")
+                        return@launch
+                    }
                 } else {
-                    FirebaseVaultClient.upsertAccount(s.firebaseDbUrl, s.syncPasscode, entry)
+                    val upsertRes = FirebaseVaultClient.upsertAccount(s.firebaseDbUrl, s.syncPasscode, entry)
+                    if (upsertRes.isFailure) {
+                        emitMessage("อัปโหลดคุกกี้ก่อน Deploy ไม่สำเร็จ: ${upsertRes.exceptionOrNull()?.message}")
+                        return@launch
+                    }
                 }
                 val res = FirebaseVaultClient.enqueueCommand(s.firebaseDbUrl, s.syncPasscode, cmd)
                 res.onSuccess {
@@ -1852,6 +1933,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     emitMessage("ส่งคำสั่ง Deploy ${entry.displayName()} -> $targetLabel แล้ว")
                 }.onFailure { err ->
+                    if (targetId != "ANY") {
+                        FirebaseVaultClient.deleteDelivery(s.firebaseDbUrl, s.syncPasscode, targetId, entry.id)
+                    }
                     emitMessage("ส่งคำสั่ง Deploy ไม่สำเร็จ: ${err.message}")
                 }
             } finally {
@@ -2107,11 +2191,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         vipLink = s.defaultVipLink,
                         createdAtMs = System.currentTimeMillis() + i
                     )
-                    if (FirebaseVaultClient.pushDeliveryEntry(s.firebaseDbUrl, s.syncPasscode, targetDeviceId, entry).isSuccess &&
-                        FirebaseVaultClient.enqueueCommand(s.firebaseDbUrl, s.syncPasscode, cmd).isSuccess
-                    ) {
-                        assignedUpdates[entry.id] = targetName to effectivePlace
-                        sent++
+                    val pushRes = FirebaseVaultClient.pushDeliveryEntry(s.firebaseDbUrl, s.syncPasscode, targetDeviceId, entry)
+                    if (pushRes.isSuccess) {
+                        val cmdRes = FirebaseVaultClient.enqueueCommand(s.firebaseDbUrl, s.syncPasscode, cmd)
+                        if (cmdRes.isSuccess) {
+                            assignedUpdates[entry.id] = targetName to effectivePlace
+                            sent++
+                        } else {
+                            FirebaseVaultClient.deleteDelivery(s.firebaseDbUrl, s.syncPasscode, targetDeviceId, entry.id)
+                        }
                     }
                 }
                 if (assignedUpdates.isNotEmpty()) {
@@ -2170,15 +2258,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 var sent = 0
                 val sentIds = mutableMapOf<String, String>()
-                batch.forEach { entry ->
+                batch.forEachIndexed { idx, entry ->
                     val effectivePlace = entry.placeId.ifBlank { defaultPlace }
                     val payload = entry.copy(
                         placeId = effectivePlace,
                         updatedAtMs = System.currentTimeMillis()
                     )
-                    if (FirebaseVaultClient.pushDeliveryEntry(s.firebaseDbUrl, s.syncPasscode, worker.deviceId, payload).isSuccess) {
-                        sentIds[entry.id] = effectivePlace
-                        sent++
+                    val pushRes = FirebaseVaultClient.pushDeliveryEntry(s.firebaseDbUrl, s.syncPasscode, worker.deviceId, payload)
+                    if (pushRes.isSuccess) {
+                        val cmd = RemoteCommand(
+                            id = "cmd_${UUID.randomUUID().toString().replace("-", "").take(12)}",
+                            action = RemoteCommand.ACTION_DEPLOY_ENTRY,
+                            targetDeviceId = worker.deviceId,
+                            entryId = entry.id,
+                            placeId = effectivePlace,
+                            vipLink = s.defaultVipLink,
+                            createdAtMs = System.currentTimeMillis() + idx
+                        )
+                        val cmdRes = FirebaseVaultClient.enqueueCommand(s.firebaseDbUrl, s.syncPasscode, cmd)
+                        if (cmdRes.isSuccess) {
+                            sentIds[entry.id] = effectivePlace
+                            sent++
+                        } else {
+                            FirebaseVaultClient.deleteDelivery(s.firebaseDbUrl, s.syncPasscode, worker.deviceId, entry.id)
+                        }
                     }
                 }
                 if (sentIds.isNotEmpty()) {
@@ -2271,6 +2374,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 launchDelaySec = config.launchDelaySec.coerceIn(1, 60),
                 defaultPlaceId = cleanPlace,
                 defaultVipLink = cleanVip,
+                autoSendOnRequest = s.autoSendOnRequest,
                 updatedAtMs = System.currentTimeMillis()
             )
             // Persist locally on Master too so reopening Master shows the last pushed values
@@ -2692,7 +2796,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (stopAndRescan) {
                     _apkInstallProgress.value = "กำลังปิดตัวโคลนก่อนติดตั้ง..."
-                    if (isWatchdogRunning.value) {
+                    if (isWatchdogRunning.value || isOpenOnlyRunning.value) {
                         WatchdogForegroundService.stopWatchdog(appContext)
                     } else {
                         val existingPkgs = accounts.value.map { it.packageName }
@@ -2735,7 +2839,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (stopAndRescan) {
                     _apkInstallProgress.value = "กำลังปิดตัวโคลนก่อนติดตั้ง..."
-                    if (isWatchdogRunning.value) {
+                    if (isWatchdogRunning.value || isOpenOnlyRunning.value) {
                         WatchdogForegroundService.stopWatchdog(appContext)
                     } else {
                         val existingPkgs = accounts.value.map { it.packageName }
@@ -2755,6 +2859,66 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 WatchdogRuntimeHub.addLog("APK", result.message, isError = result.succeeded == 0)
                 emitMessage(result.message)
                 if (stopAndRescan && result.succeeded > 0) {
+                    scanRobloxClones(autoTriggered = false)
+                }
+            } finally {
+                _isInstallingApk.value = false
+            }
+        }
+    }
+
+    fun cloneApkFromSource(sourceUri: Uri?, sourceAppPackage: String?, options: CloneOptions) {
+        if (_isInstallingApk.value) return
+        viewModelScope.launch {
+            _isInstallingApk.value = true
+            _apkInstallProgress.value = "กำลังเตรียมตัวโคลน..."
+            try {
+                if (options.installViaRoot) {
+                    val rooted = isRooted.value ?: RootHelper.isRooted().also { WatchdogRuntimeHub.setRooted(it) }
+                    if (!rooted) {
+                        val msg = "ต้องใช้สิทธิ์ Root (su) เพื่อติดตั้งตัวโคลนอัตโนมัติ (หรือปิด 'ติดตั้งผ่าน Root' เพื่อบันทึกเป็นไฟล์ .apk)"
+                        _apkInstallProgress.value = msg
+                        emitMessage(msg)
+                        return@launch
+                    }
+                    if (options.enableFreeform) {
+                        val cmd = buildString {
+                            append("settings put global enable_freeform_support 1; ")
+                            append("settings put global force_resizable_activities 1")
+                            if (options.enableBlackTab) {
+                                append("; settings put global enable_non_resizable_multi_window 1")
+                                append("; cmd uimode night yes")
+                            }
+                        }
+                        kotlinx.coroutines.withContext(Dispatchers.IO) {
+                            RootHelper.runSuCommand(cmd, timeoutSec = 5L)
+                        }
+                    }
+                    WatchdogRuntimeHub.setShowCloneBlackTab(options.enableFreeform && options.enableBlackTab)
+                    if (options.stopAndRescan) {
+                        _apkInstallProgress.value = "กำลังปิดตัวโคลนเดิมก่อนสร้างและติดตั้ง..."
+                        if (isWatchdogRunning.value || isOpenOnlyRunning.value) {
+                            WatchdogForegroundService.stopWatchdog(appContext)
+                        } else {
+                            val existingPkgs = accounts.value.map { it.packageName }
+                            if (existingPkgs.isNotEmpty()) {
+                                RootHelper.forceStopPackages(existingPkgs)
+                            }
+                        }
+                    }
+                }
+                val result = ApkClonerHelper.cloneApk(
+                    context = appContext,
+                    sourceUri = sourceUri,
+                    sourceAppPackage = sourceAppPackage,
+                    options = options
+                ) { status ->
+                    _apkInstallProgress.value = status
+                }
+                _apkInstallProgress.value = result.message
+                WatchdogRuntimeHub.addLog("CLONE", result.message, isError = result.succeeded == 0)
+                emitMessage(result.message)
+                if (options.installViaRoot && options.stopAndRescan && result.succeeded > 0) {
                     scanRobloxClones(autoTriggered = false)
                 }
             } finally {

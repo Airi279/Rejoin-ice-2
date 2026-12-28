@@ -209,6 +209,7 @@ data class RemoteCloudConfig(
     val customUserScript: String = "",
     val defaultPlaceId: String = "",
     val defaultVipLink: String = "",
+    val autoSendOnRequest: Boolean = true,
     val updatedAtMs: Long = 0L
 )
 

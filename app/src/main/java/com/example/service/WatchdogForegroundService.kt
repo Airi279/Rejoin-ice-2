@@ -179,16 +179,25 @@ class WatchdogForegroundService : Service() {
     private val lastInvalidTargetCategory = java.util.concurrent.ConcurrentHashMap<String, VaultCategory>()
     private val processFirstSeenMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val cookieCheckThrottleMs = 60_000L
+    private val sysStatsMutex = Mutex()
+    @Volatile
     private var lastSysStatsSampleMs = 0L
     private var lastCpuTotal = 0L
     private var lastCpuIdle = 0L
+    @Volatile
     private var cachedCpuPercent: Int? = null
+    @Volatile
     private var cachedRamPercent: Int? = null
+    @Volatile
     private var cachedRamFreeMb: Long? = null
+    @Volatile
     private var cachedRamTotalMb: Long? = null
+    @Volatile
     private var cachedTempCelsius: Float? = null
     private var lastThumbnailCaptureMs = 0L
     private var lastVirtualThumbPollMs = 0L
+    private var virtualThumbCursor = 0
+    private var lastBackgroundSurfacePaused = false
     private var lastCloneMetricsSampleMs = 0L
     private var virtualDisplaysSyncedOnStart = false
     private var lastProcSampleMap: Map<String, RootHelper.RawProcSample> = emptyMap()
@@ -199,6 +208,7 @@ class WatchdogForegroundService : Service() {
     private var landscapeLockedByWatchdog = false
     private var appliedDisplayDpi = 400
     private var cacheClearedForOpt = false
+    @Volatile
     private var activeLaunchPackages: Set<String>? = null
     private val forcedDisconnectPackages: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     private val activeRejoinPackages: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
@@ -232,6 +242,11 @@ class WatchdogForegroundService : Service() {
             port = LocalHeartbeatServer.DEFAULT_PORT,
             onHeartbeat = { payload ->
                 serviceScope.launch {
+                    var postSettings: com.example.data.WatchdogSettings? = null
+                    var shouldPushWorker = false
+                    var vaultEntryIdToSync: String? = null
+                    var syncTargetPkg: String? = null
+                    var syncPlaceId: String = ""
                     runtimeEventMutex.withLock {
                         val accounts = repository.accountsFlow.first()
                         val enabled = accounts.filter { it.enabled }
@@ -263,19 +278,32 @@ class WatchdogForegroundService : Service() {
                             repository.updateKnownUsername(targetPkg, payload.username, payload.userId)
                         }
                         val settings = repository.settingsFlow.first()
+                        postSettings = settings
                         if (prevStatus != CloneStatus.IN_GAME) {
-                            pushWorkerSnapshotIfNeeded(settings)
+                            shouldPushWorker = true
                         }
                         if (acc != null && acc.activeVaultEntryId.isNotBlank()) {
-                            syncVaultEntryCategory(
-                                entryId = acc.activeVaultEntryId,
-                                newCategory = VaultCategory.FARMING,
-                                settings = settings,
-                                assignedPackage = targetPkg,
-                                placeId = payload.placeId.ifBlank { acc.placeId }
-                            )
+                            vaultEntryIdToSync = acc.activeVaultEntryId
+                            syncTargetPkg = targetPkg
+                            syncPlaceId = payload.placeId.ifBlank { acc.placeId }
                         }
                         pushOverlayRowsSnapshot()
+                    }
+                    // Run Firebase network I/O outside runtimeEventMutex so heartbeats aren't stalled.
+                    val settings = postSettings ?: return@launch
+                    if (shouldPushWorker) {
+                        pushWorkerSnapshotIfNeeded(settings)
+                    }
+                    val entryId = vaultEntryIdToSync
+                    val pkg = syncTargetPkg
+                    if (entryId != null && pkg != null) {
+                        syncVaultEntryCategory(
+                            entryId = entryId,
+                            newCategory = VaultCategory.FARMING,
+                            settings = settings,
+                            assignedPackage = pkg,
+                            placeId = syncPlaceId
+                        )
                     }
                 }
             },
@@ -517,22 +545,44 @@ class WatchdogForegroundService : Service() {
                     val screenInteractive = pm?.isInteractive != false
                     val appVisible = WatchdogRuntimeHub.isAppInForeground.value
                     val previewPaused = WatchdogRuntimeHub.isPreviewPaused.value
-                    val frameIntervalMs = if (slowStats) 4_000L else 2_500L
+                    val overlayVisible = WatchdogRuntimeHub.isOverlayShowing.value
+                    val shouldPauseSurfaces = previewPaused || !screenInteractive || (!appVisible && !overlayVisible)
+                    if (vMap.isNotEmpty() && shouldPauseSurfaces != lastBackgroundSurfacePaused) {
+                        if (shouldPauseSurfaces) {
+                            if (VirtualDisplayManager.pauseAllDisplays(excludePackage = viewerPkg)) {
+                                lastBackgroundSurfacePaused = true
+                            }
+                        } else {
+                            if (VirtualDisplayManager.resumeAllDisplays()) {
+                                lastBackgroundSurfacePaused = false
+                                lastVirtualThumbPollMs = 0L
+                            }
+                        }
+                    } else if (vMap.isEmpty()) {
+                        lastBackgroundSurfacePaused = false
+                    }
+                    val frameIntervalMs = if (slowStats) 6_000L else 4_000L
                     val now = System.currentTimeMillis()
                     if (appVisible && screenInteractive && !previewPaused && vMap.isNotEmpty() && (now - lastVirtualThumbPollMs) >= frameIntervalMs) {
                         lastVirtualThumbPollMs = now
-                        val captured = LinkedHashMap<String, android.graphics.Bitmap>(vMap.size)
-                        vMap.keys.forEach { pkg ->
-                            if (pkg == viewerPkg) return@forEach
-                            VirtualDisplayManager.fetchFrame(pkg, quality = 55)?.let { bmp ->
-                                captured[pkg] = bmp
+                        val pollTargets = vMap.keys.filter { it != viewerPkg }.sorted()
+                        if (pollTargets.isNotEmpty()) {
+                            val batchSize = minOf(2, pollTargets.size)
+                            val captured = LinkedHashMap<String, android.graphics.Bitmap>(batchSize)
+                            repeat(batchSize) { offset ->
+                                val idx = (virtualThumbCursor + offset) % pollTargets.size
+                                val pkg = pollTargets[idx]
+                                VirtualDisplayManager.fetchFrame(pkg, quality = 38)?.let { bmp ->
+                                    captured[pkg] = bmp
+                                }
+                            }
+                            virtualThumbCursor = (virtualThumbCursor + batchSize) % pollTargets.size
+                            if (captured.isNotEmpty()) {
+                                WatchdogRuntimeHub.updateScreenThumbnails(captured)
                             }
                         }
-                        if (captured.isNotEmpty()) {
-                            WatchdogRuntimeHub.updateScreenThumbnails(captured)
-                        }
                     }
-                    delay(if (slowStats) 2_500L else 1_500L)
+                    delay(if (slowStats) 3_000L else 2_000L)
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (_: Exception) {
@@ -582,10 +632,13 @@ class WatchdogForegroundService : Service() {
 
         val settings = repository.settingsFlow.first()
         val sysStatsIntervalMs = if (settings.optSlowOverlayStats) 10_000L else 3_000L
-        if ((now - lastSysStatsSampleMs) >= sysStatsIntervalMs) {
-            lastSysStatsSampleMs = now
-            val rooted = WatchdogRuntimeHub.isRooted.value == true
-            sampleSystemStats(rooted)
+        sysStatsMutex.withLock {
+            val checkNow = System.currentTimeMillis()
+            if ((checkNow - lastSysStatsSampleMs) >= sysStatsIntervalMs) {
+                lastSysStatsSampleMs = checkNow
+                val rooted = WatchdogRuntimeHub.isRooted.value == true
+                sampleSystemStats(rooted)
+            }
         }
         overlayWindow.setDisablePulse(settings.optDisableOverlayPulse)
         overlayWindow.updateSystemStats(cachedCpuPercent, cachedRamPercent)
@@ -744,7 +797,7 @@ class WatchdogForegroundService : Service() {
                 val captured = LinkedHashMap<String, android.graphics.Bitmap>(vMap.size)
                 vMap.keys.forEach { pkg ->
                     if (pkg == viewerPkg) return@forEach
-                    VirtualDisplayManager.fetchFrame(pkg, quality = 65)?.let { bmp ->
+                    VirtualDisplayManager.fetchFrame(pkg, quality = 40)?.let { bmp ->
                         captured[pkg] = bmp
                     }
                 }
@@ -1141,14 +1194,14 @@ class WatchdogForegroundService : Service() {
         val hbFresh = lastHeartbeat > 0L && (now - lastHeartbeat) <= timeoutMs
         val recentlyLaunched = lastLaunch > 0L && (now - lastLaunch) <= timeoutMs
 
+        val actualProcRunning = if (rooted) {
+            runningPackages?.contains(account.packageName) ?: RootHelper.isProcessRunning(account.packageName)
+        } else hbFresh
+
         val procRunning = when (settings.checkMethod) {
             CheckMethod.HEARTBEAT -> hbFresh
-            CheckMethod.PROCESS -> if (rooted) {
-                runningPackages?.contains(account.packageName) ?: RootHelper.isProcessRunning(account.packageName)
-            } else false
-            CheckMethod.HYBRID -> if (rooted) {
-                runningPackages?.contains(account.packageName) ?: RootHelper.isProcessRunning(account.packageName)
-            } else hbFresh
+            CheckMethod.PROCESS -> if (rooted) actualProcRunning else false
+            CheckMethod.HYBRID -> actualProcRunning
         }
 
         val launchedPastTimeout = lastLaunch > 0L && (now - lastLaunch) > timeoutMs
@@ -1158,9 +1211,11 @@ class WatchdogForegroundService : Service() {
             processFirstSeenMs.getOrPut(pkg) { now }
         } else {
             processFirstSeenMs.remove(pkg)
-            lastCookieCheckMs.remove(pkg)
-            lastCookieCheckResult.remove(pkg)
-            lastInvalidTargetCategory.remove(pkg)
+            if (!actualProcRunning) {
+                lastCookieCheckMs.remove(pkg)
+                lastCookieCheckResult.remove(pkg)
+                lastInvalidTargetCategory.remove(pkg)
+            }
         }
         if (hbFresh) {
             lastCookieCheckMs.remove(pkg)
@@ -1325,6 +1380,36 @@ class WatchdogForegroundService : Service() {
             )
         } else {
             WatchdogRuntimeHub.addLog(pkg, "คุกกี้เสีย/ติดยืนยันตัวตน (ไม่มี Vault ID ผูกอยู่)", isError = true)
+        }
+
+        // Respect Master's autoSendOnRequest toggle: when OFF, never self-pull READY cookies from Firebase
+        if (settings.isSyncConfigured) {
+            val remoteAutoSend = if (settings.followMaster) {
+                FirebaseVaultClient.fetchRemoteConfig(settings.firebaseDbUrl, settings.syncPasscode)
+                    .getOrNull()
+                    ?.autoSendOnRequest
+            } else null
+            val allowAutoSwap = remoteAutoSend ?: settings.autoSendOnRequest
+            if (remoteAutoSend != null && remoteAutoSend != settings.autoSendOnRequest) {
+                repository.updateSettings { it.copy(autoSendOnRequest = remoteAutoSend) }
+            }
+            if (!allowAutoSwap) {
+                RootHelper.forceStopAndClearCookie(applicationContext, pkg)
+                if (WatchdogRuntimeHub.virtualDisplayIds.value.containsKey(pkg)) {
+                    VirtualDisplayManager.destroyDisplay(pkg)
+                    WatchdogRuntimeHub.removeVirtualDisplayId(pkg)
+                }
+                WatchdogRuntimeHub.removeScreenThumbnail(pkg)
+                repository.clearAccountSessionAfterLogout(pkg)
+                WatchdogRuntimeHub.clearRuntimeAfterLogout(pkg)
+                WatchdogRuntimeHub.addLog(
+                    pkg,
+                    "ปิดส่งคุกกี้อัตโนมัติ — ล้างคุกกี้เดิมและรอ Master กดส่งให้",
+                    isError = false
+                )
+                pushWorkerSnapshotIfNeeded(settings.copy(autoSendOnRequest = false), force = true)
+                return
+            }
         }
 
         // Pull next unclaimed READY entry (in-memory only from Firebase when synced; local cloudVaultEntries when standalone)
@@ -1539,6 +1624,7 @@ class WatchdogForegroundService : Service() {
                             customUserScript = remoteCfg.customUserScript,
                             defaultPlaceId = incomingPlaceId.ifBlank { current.defaultPlaceId },
                             defaultVipLink = incomingVipLink.ifBlank { current.defaultVipLink },
+                            autoSendOnRequest = remoteCfg.autoSendOnRequest,
                             lastAppliedRemoteConfigMs = remoteCfg.updatedAtMs
                         )
                     }
@@ -2441,15 +2527,15 @@ class WatchdogForegroundService : Service() {
                     serviceScope.launch {
                         delay(1_200L)
                         RootHelper.ensureTaskFullscreenOnDisplay(pkg, vdW, vdH, dispIdForFs)
-                        if (!WatchdogRuntimeHub.isPreviewPaused.value) {
-                            VirtualDisplayManager.fetchFrame(pkg, quality = 55)?.let { bmp ->
+                        if (!WatchdogRuntimeHub.isPreviewPaused.value && WatchdogRuntimeHub.isAppInForeground.value) {
+                            VirtualDisplayManager.fetchFrame(pkg, quality = 40)?.let { bmp ->
                                 WatchdogRuntimeHub.updateScreenThumbnails(mapOf(pkg to bmp))
                             }
                         }
                         delay(2_500L)
                         RootHelper.ensureTaskFullscreenOnDisplay(pkg, vdW, vdH, dispIdForFs)
-                        if (!WatchdogRuntimeHub.isPreviewPaused.value) {
-                            VirtualDisplayManager.fetchFrame(pkg, quality = 55)?.let { bmp ->
+                        if (!WatchdogRuntimeHub.isPreviewPaused.value && WatchdogRuntimeHub.isAppInForeground.value) {
+                            VirtualDisplayManager.fetchFrame(pkg, quality = 40)?.let { bmp ->
                                 WatchdogRuntimeHub.updateScreenThumbnails(mapOf(pkg to bmp))
                             }
                         }
@@ -2521,7 +2607,7 @@ class WatchdogForegroundService : Service() {
                     isError = true
                 )
             }
-            return true
+            return result.isSuccess
         } finally {
             activeRejoinPackages.remove(pkg)
         }

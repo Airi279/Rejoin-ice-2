@@ -142,6 +142,12 @@ fun MasterDashboardScreen(
             overrideAllRunning = null
         }
     }
+    LaunchedEffect(overrideAllRunning) {
+        if (overrideAllRunning != null) {
+            kotlinx.coroutines.delay(15_000L)
+            overrideAllRunning = null
+        }
+    }
     val isAllRunning = overrideAllRunning ?: (totalActiveSlots > 0)
 
     pendingLogoutAllTarget?.let { (targetId, targetLabel) ->

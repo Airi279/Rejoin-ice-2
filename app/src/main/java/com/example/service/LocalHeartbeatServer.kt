@@ -35,6 +35,7 @@ class LocalHeartbeatServer(
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val clientSemaphore = kotlinx.coroutines.sync.Semaphore(32)
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
 
@@ -58,12 +59,26 @@ class LocalHeartbeatServer(
                 while (isActive && !socket.isClosed) {
                     try {
                         val client = socket.accept()
-                        launch { handleClient(client) }
+                        if (!clientSemaphore.tryAcquire()) {
+                            runCatching { client.close() }
+                            continue
+                        }
+                        launch {
+                            try {
+                                handleClient(client)
+                            } finally {
+                                clientSemaphore.release()
+                            }
+                        }
                     } catch (_: Exception) {
                         if (socket.isClosed) break
                     }
                 }
-                _isRunning.value = false
+                synchronized(this@LocalHeartbeatServer) {
+                    if (serverSocket === socket) {
+                        _isRunning.value = false
+                    }
+                }
             }
             true
         } catch (e: Exception) {

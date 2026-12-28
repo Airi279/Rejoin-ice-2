@@ -242,27 +242,30 @@ object VirtualDisplayManager {
 
     private fun getOrCreateToken(context: Context?): String {
         authToken.takeIf { it.isNotEmpty() }?.let { return it }
-        if (context != null) {
-            val file = java.io.File(context.filesDir, "vdisp.token")
-            val existing = runCatching {
-                if (file.exists()) file.readText().trim() else ""
-            }.getOrDefault("")
-            if (existing.length >= 32) {
-                authToken = existing
-                return existing
+        return synchronized(this) {
+            authToken.takeIf { it.isNotEmpty() }?.let { return@synchronized it }
+            if (context != null) {
+                val file = java.io.File(context.filesDir, "vdisp.token")
+                val existing = runCatching {
+                    if (file.exists()) file.readText().trim() else ""
+                }.getOrDefault("")
+                if (existing.length >= 32) {
+                    authToken = existing
+                    return@synchronized existing
+                }
+                val bytes = ByteArray(16)
+                java.security.SecureRandom().nextBytes(bytes)
+                val generated = bytes.joinToString("") { "%02x".format(it) }
+                runCatching {
+                    file.writeText(generated)
+                    file.setReadable(true, true)
+                    file.setWritable(true, true)
+                }
+                authToken = generated
+                return@synchronized generated
             }
-            val bytes = ByteArray(16)
-            java.security.SecureRandom().nextBytes(bytes)
-            val generated = bytes.joinToString("") { "%02x".format(it) }
-            runCatching {
-                file.writeText(generated)
-                file.setReadable(true, true)
-                file.setWritable(true, true)
-            }
-            authToken = generated
-            return generated
+            authToken
         }
-        return authToken
     }
 
     private fun sanitizeKey(packageName: String): String =
@@ -395,7 +398,7 @@ object VirtualDisplayManager {
                     "export ICE_VDISP_TOKEN=$qTok\n" +
                     "export ICE_VDISP_APP_PKG=$qAppPkg\n" +
                     "export CLASSPATH=$qApk\n" +
-                    "exec $appProc /system/bin $daemonClass $PORT $qTok $qAppPkg\n" +
+                    "exec $appProc /system/bin $daemonClass $PORT \"\" $qAppPkg\n" +
                     "ICE_EOF\n" +
                     "chmod 755 $runScript"
             val startCmd =
@@ -525,6 +528,28 @@ object VirtualDisplayManager {
         Unit
     }
 
+    suspend fun setDisplayPaused(packageName: String, paused: Boolean): Boolean = withContext(Dispatchers.IO) {
+        val key = sanitizeKey(packageName)
+        val cmd = if (paused) "PAUSE $key" else "RESUME $key"
+        val reply = sendLine(cmd, connectTimeoutMs = 1500, readTimeoutMs = 2500)
+        reply == "OK"
+    }
+
+    suspend fun pauseAllDisplays(excludePackage: String? = null): Boolean = withContext(Dispatchers.IO) {
+        val cmd = if (!excludePackage.isNullOrBlank()) {
+            "PAUSE_ALL ${sanitizeKey(excludePackage)}"
+        } else {
+            "PAUSE_ALL"
+        }
+        val reply = sendLine(cmd, connectTimeoutMs = 1500, readTimeoutMs = 3000)
+        reply?.startsWith("OK") == true
+    }
+
+    suspend fun resumeAllDisplays(): Boolean = withContext(Dispatchers.IO) {
+        val reply = sendLine("RESUME_ALL", connectTimeoutMs = 1500, readTimeoutMs = 3000)
+        reply?.startsWith("OK") == true
+    }
+
     suspend fun fetchFrame(packageName: String, quality: Int = 65): Bitmap? = withContext(Dispatchers.IO) {
         val key = sanitizeKey(packageName)
         try {
@@ -620,7 +645,8 @@ object VirtualDisplayManager {
         val y1 = (if (crop != null && crop.size == 4) crop[1] + ny1 * (crop[3] - crop[1]) else ny1 * height).toInt()
         val x2 = (if (crop != null && crop.size == 4) crop[0] + nx2 * (crop[2] - crop[0]) else nx2 * width).toInt()
         val y2 = (if (crop != null && crop.size == 4) crop[1] + ny2 * (crop[3] - crop[1]) else ny2 * height).toInt()
-        sendLine("SWIPE $key $x1 $y1 $x2 $y2 $durationMs")?.startsWith("OK") == true
+        val reply = sendLine("SWIPE $key $x1 $y1 $x2 $y2 $durationMs")
+        reply?.startsWith("OK") == true || reply == "FALLBACK"
     }
 
     suspend fun sendKey(packageName: String, keyCode: Int): Boolean = withContext(Dispatchers.IO) {

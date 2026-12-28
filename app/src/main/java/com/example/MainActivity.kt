@@ -182,6 +182,7 @@ private fun IceCreamRootApp(viewModel: MainViewModel) {
     val virtualDisplayIds by viewModel.virtualDisplayIds.collectAsStateWithLifecycle()
     val virtualDisplayStatus by viewModel.virtualDisplayStatus.collectAsStateWithLifecycle()
     val isPreviewPaused by viewModel.isPreviewPaused.collectAsStateWithLifecycle()
+    val showCloneBlackTab by viewModel.showCloneBlackTab.collectAsStateWithLifecycle()
     val nowMs by viewModel.nowMs.collectAsStateWithLifecycle()
     val autoexecFolders by viewModel.autoexecFolders.collectAsStateWithLifecycle()
     val hasAllFilesAccess by viewModel.hasAllFilesAccess.collectAsStateWithLifecycle()
@@ -204,7 +205,7 @@ private fun IceCreamRootApp(viewModel: MainViewModel) {
     }
 
     var showStartPickerDialog by remember { mutableStateOf(false) }
-    var pendingStartPackages by remember { mutableStateOf<List<String>?>(null) }
+    var pendingStartPackages by rememberSaveable { mutableStateOf<List<String>?>(null) }
 
     val runStartAndMinimize: (List<String>?) -> Unit = { selected ->
         val started = viewModel.startAndLaunchAll(selected)
@@ -435,6 +436,7 @@ private fun IceCreamRootApp(viewModel: MainViewModel) {
                             virtualDisplayIds = virtualDisplayIds,
                             virtualDisplayStatus = virtualDisplayStatus,
                             isPreviewPaused = isPreviewPaused,
+                            isBlackTabShowing = showCloneBlackTab,
                             settings = settings,
                             isWatchdogRunning = isWatchdogRunning,
                             isOpenOnlyRunning = isOpenOnlyRunning,
@@ -450,6 +452,7 @@ private fun IceCreamRootApp(viewModel: MainViewModel) {
                             onToggleOpenAllNoRejoin = handleToggleOpenAllNoRejoin,
                             onToggleVirtualDisplays = viewModel::setUseVirtualDisplays,
                             onTogglePreviewPaused = viewModel::togglePreviewPaused,
+                            onToggleBlackTab = viewModel::toggleBlackTab,
                             onCycleVirtualResolution = viewModel::cycleVirtualDisplayResolution,
                             onRejoinSingle = viewModel::rejoinSingle,
                             onStopSingle = viewModel::stopSingle,
@@ -464,6 +467,7 @@ private fun IceCreamRootApp(viewModel: MainViewModel) {
                             apkInstallProgress = apkInstallProgress,
                             onInstallApkUris = viewModel::installApksFromUris,
                             onInstallApkUrl = viewModel::downloadAndInstallApkFromUrl,
+                            onCloneApk = viewModel::cloneApkFromSource,
                             onFetchVirtualFrame = { pkg -> viewModel.fetchVirtualFrame(pkg, quality = 72) },
                             onSendVirtualTap = viewModel::sendVirtualTap,
                             onSendVirtualSwipe = viewModel::sendVirtualSwipe,
@@ -644,8 +648,9 @@ private fun StartClonePickerDialog(
     onDismiss: () -> Unit,
     onConfirm: (List<String>) -> Unit
 ) {
-    var selectedSet by remember(enabledAccounts) {
-        mutableStateOf(enabledAccounts.map { it.packageName }.toSet())
+    val packageKey = remember(enabledAccounts) { enabledAccounts.map { it.packageName } }
+    var selectedSet by remember(packageKey) {
+        mutableStateOf(packageKey.toSet())
     }
     AlertDialog(
         onDismissRequest = onDismiss,

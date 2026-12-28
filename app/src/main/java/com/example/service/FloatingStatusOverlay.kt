@@ -64,6 +64,7 @@ class FloatingStatusOverlay(
     private var pulseAnimators = mutableListOf<ObjectAnimator>()
     private val rowHolders = mutableListOf<RowViewHolder>()
     private var lastRowPackages: List<String> = emptyList()
+    @Volatile
     private var disablePulseAnimations = false
     private var isShowing = false
     private var lastRowsSignature: String = ""
@@ -146,7 +147,6 @@ class FloatingStatusOverlay(
             }
             statsPill.addView(statsTv)
             outerWrapper.addView(statsPill)
-            statsTextView = statsTv
 
             // 2) Main Rejoin floating status card
             val container = LinearLayout(context).apply {
@@ -273,6 +273,7 @@ class FloatingStatusOverlay(
 
             runCatching {
                 windowManager.addView(outerWrapper, params)
+                statsTextView = statsTv
                 rootView = outerWrapper
                 rowsContainer = listLayout
                 layoutParams = params

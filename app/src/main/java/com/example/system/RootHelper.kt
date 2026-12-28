@@ -64,7 +64,7 @@ object RootHelper {
             val process = ProcessBuilder("su", "-c", command)
                 .redirectErrorStream(true)
                 .start()
-            val outBuilder = StringBuilder()
+            val outBuilder = StringBuffer()
             val readerThread = Thread {
                 runCatching {
                     val buf = CharArray(4096)
@@ -1410,7 +1410,7 @@ object RootHelper {
             if (lowGraphics) {
                 add("""sed -i 's/<token name="SavedQualityLevel">[0-9]*<\/token>/<token name="SavedQualityLevel">1<\/token>/g' "${'$'}F"""")
                 add("""sed -i 's/<int name="GraphicsQualityLevel">[0-9]*<\/int>/<int name="GraphicsQualityLevel">1<\/int>/g' "${'$'}F"""")
-                add("""sed -i 's/<int name="PerformanceStats">[a-z]*<\/int>/<int name="PerformanceStats">false<\/int>/g' "${'$'}F"""")
+                add("""sed -i 's/<bool name="PerformanceStats">true<\/bool>/<bool name="PerformanceStats">false<\/bool>/g' "${'$'}F"""")
                 add("""sed -i 's/<bool name="ReducedMotion">false<\/bool>/<bool name="ReducedMotion">true<\/bool>/g' "${'$'}F"""")
             }
             if (muteAudio) {
@@ -1535,9 +1535,12 @@ object RootHelper {
         if (!isValidPackageName(packageName)) {
             return@withContext CookieInjectResult(false, "ชื่อ Package Name ไม่ถูกต้อง")
         }
-        val cookie = rawCookie.trim()
-            .removePrefix(".ROBLOSECURITY=")
-            .trim()
+        val rawTrimmed = rawCookie.trim()
+        val cookie = (if (rawTrimmed.startsWith(".ROBLOSECURITY=", ignoreCase = true)) {
+            rawTrimmed.substringAfter("=")
+        } else {
+            rawTrimmed
+        }).trim()
         if (cookie.length < 20) {
             return@withContext CookieInjectResult(false, "รูปแบบคุกกี้ .ROBLOSECURITY สั้นเกินไปหรือไม่ถูกต้อง")
         }
@@ -1649,16 +1652,16 @@ object RootHelper {
 
             val parentDir = File(targetDbPath).parent ?: "/data/data/$packageName/app_webview/Default"
             val qParent = shQuote(parentDir)
-            val qTmp = shQuote(TEMP_DB_PATH)
+            val qTargetTmp = shQuote("${targetDbPath}.tmp")
             val pushCmd = """
                 mkdir -p $qParent &&
                 OWNER=${'$'}(stat -c '%u:%g' /data/data/${shQuote(packageName)} 2>/dev/null || echo '0:0') &&
-                cp -f $qStaged $qTmp &&
-                cp -f $qTmp $qTarget &&
-                rm -f ${qTarget}-wal ${qTarget}-shm &&
-                chown ${'$'}OWNER $qTarget &&
-                chmod 660 $qTarget &&
-                restorecon $qTarget 2>/dev/null || true
+                cp -f $qStaged $qTargetTmp &&
+                chown ${'$'}OWNER $qTargetTmp &&
+                chmod 660 $qTargetTmp &&
+                restorecon $qTargetTmp 2>/dev/null || true &&
+                mv -f $qTargetTmp $qTarget &&
+                rm -f ${qTarget}-wal ${qTarget}-shm ${qTarget}-journal
             """.trimIndent()
             val pushRes = runSuCommand(pushCmd, timeoutSec = 10L)
             if (pushRes.exitCode != 0) {

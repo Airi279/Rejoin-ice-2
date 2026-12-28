@@ -87,6 +87,9 @@ object WatchdogRuntimeHub {
     private val _isPreviewPaused = MutableStateFlow(false)
     val isPreviewPaused: StateFlow<Boolean> = _isPreviewPaused.asStateFlow()
 
+    private val _showCloneBlackTab = MutableStateFlow(true)
+    val showCloneBlackTab: StateFlow<Boolean> = _showCloneBlackTab.asStateFlow()
+
     fun setWatchdogRunning(running: Boolean) {
         _isWatchdogRunning.value = running
     }
@@ -179,6 +182,10 @@ object WatchdogRuntimeHub {
 
     fun setPreviewPaused(paused: Boolean) {
         _isPreviewPaused.value = paused
+    }
+
+    fun setShowCloneBlackTab(show: Boolean) {
+        _showCloneBlackTab.value = show
     }
 
     fun removeScreenThumbnail(packageName: String) {

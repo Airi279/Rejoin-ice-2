@@ -1012,7 +1012,9 @@ fun SettingsScreen(
             settings.optPotatoMode,
             settings.optPeriodicGc,
             settings.optStripTexturesAndClothing,
-            settings.optStripWorldLighting
+            settings.optStripWorldLighting,
+            settings.optSlowHeartbeat,
+            settings.optHideCoreGuiAndReassert3d
         ) {
             AutoexecInstaller.buildHeartbeatLuaScript(
                 autoLowGraphics = settings.autoLowGraphics,
@@ -1024,7 +1026,9 @@ fun SettingsScreen(
                 potatoMode = settings.optPotatoMode,
                 periodicGc = settings.optPeriodicGc,
                 stripTexturesAndClothing = settings.optStripTexturesAndClothing,
-                stripWorldLighting = settings.optStripWorldLighting
+                stripWorldLighting = settings.optStripWorldLighting,
+                slowHeartbeat = settings.optSlowHeartbeat,
+                hideCoreGuiAndReassert3d = settings.optHideCoreGuiAndReassert3d
             )
         }
         LuaPreviewDialog(

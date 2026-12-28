@@ -21,8 +21,8 @@ import {
   LayoutGrid,
   LogOut,
   Maximize2,
+  Minus,
   Monitor,
-  MoreVertical,
   Package,
   Pause,
   Play,
@@ -261,6 +261,8 @@ export default function App() {
   ]);
   const [showScriptModal, setShowScriptModal] = useState(false);
   const [showOverlayBar, setShowOverlayBar] = useState(true);
+  const [showBlackTab, setShowBlackTab] = useState(true);
+  const [foldedPkgs, setFoldedPkgs] = useState<Record<string, boolean>>({});
   const [pendingLogoutAll, setPendingLogoutAll] = useState<'all' | 'worker' | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [activeClock, setActiveClock] = useState(formatTimeNow());
@@ -391,6 +393,25 @@ export default function App() {
   const [isPreviewPaused, setIsPreviewPaused] = useState(false);
   const [vdResolution, setVdResolution] = useState<'match_tile' | '640x360' | '480x270' | '320x180'>('640x360');
   const [showApkInstaller, setShowApkInstaller] = useState(false);
+  const [cloneModalTab, setCloneModalTab] = useState<'clone' | 'install'>('clone');
+  const [cloneSourceLabel, setCloneSourceLabel] = useState<string | null>('Roblox (com.roblox.client • 185 MB)');
+  const [cloneSourcePkg, setCloneSourcePkg] = useState('com.roblox.client');
+  const [cloneSourceIsSplit, setCloneSourceIsSplit] = useState(false);
+  const [cloneCount, setCloneCount] = useState('1');
+  const [cloneStartIdx, setCloneStartIdx] = useState('1');
+  const [clonePkgPrefix, setClonePkgPrefix] = useState('com.roblox.clon');
+  const [cloneAppPrefix, setCloneAppPrefix] = useState('Roblox');
+  const [cloneVerName, setCloneVerName] = useState('2.650.0');
+  const [cloneVerCode, setCloneVerCode] = useState('1400');
+  const [cloneFreeform, setCloneFreeform] = useState(true);
+  const [cloneBlackTab, setCloneBlackTab] = useState(true);
+  const [cloneFreeformW, setCloneFreeformW] = useState('640');
+  const [cloneFreeformH, setCloneFreeformH] = useState('360');
+  const [cloneDisableTracking, setCloneDisableTracking] = useState(true);
+  const [cloneArm64Only, setCloneArm64Only] = useState(true);
+  const [cloneInstallRoot, setCloneInstallRoot] = useState(true);
+  const [cloneUninstallFirst, setCloneUninstallFirst] = useState(false);
+  const [cloneStopAndRescan, setCloneStopAndRescan] = useState(true);
   const [apkUrlInput, setApkUrlInput] = useState('');
   const [apkStopAndRescan, setApkStopAndRescan] = useState(true);
   const [apkUninstallFirst, setApkUninstallFirst] = useState(false);
@@ -720,7 +741,7 @@ export default function App() {
                     setIsPreviewPaused(next);
                     showToast(
                       next
-                        ? 'พักภาพพรีวิวแล้ว (ลดภาระเครื่อง • ระบบเฝ้าดูยังทำงานต่อ)'
+                        ? 'พักภาพพรีวิวแล้ว (ปล่อย Surface + เคลียร์ buffer ลดภาระเครื่อง • เฝ้าดูยังทำงานต่อ)'
                         : 'เปิดภาพพรีวิวสดแล้ว'
                     );
                   }}
@@ -782,8 +803,8 @@ export default function App() {
                   }}
                   className="h-[36px] px-3 rounded-full bg-[#362017] border border-[#4ADE80]/45 text-[#4ADE80] text-[11.5px] font-bold flex items-center gap-1 shrink-0 cursor-pointer hover:bg-[#43291E]"
                 >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>ติดตั้งตัวโคลน</span>
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>โคลน</span>
                 </button>
                 <button
                   type="button"
@@ -823,13 +844,14 @@ export default function App() {
                         : clone.status === 'NEED_VERIFY'
                           ? 'ติดยืนยันตัวตน'
                           : 'หยุดทำงาน / หลุด';
+                  const isFolded = !!foldedPkgs[clone.packageName];
                   return (
                     <div
                       key={clone.packageName}
-                      className="rounded-[15px] bg-[#2B1912] p-2.5 space-y-1.5 min-w-0"
+                      className="rounded-[15px] bg-[#2B1912] p-2.5 space-y-1.5 min-w-0 self-start"
                       style={{ border: `1px solid ${meta.color}66` }}
                     >
-                      {/* Top row */}
+                      {/* Top row: Clone name • STATUS + [—] [□] [✕] */}
                       <div className="flex items-center justify-between gap-1">
                         <div className="flex items-center gap-1 min-w-0">
                           <span
@@ -843,101 +865,129 @@ export default function App() {
                             {clone.username || clone.displayLabel} • {shortTag}
                           </span>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            showToast(`เมนู ${clone.displayLabel}: Rejoin / Stop / Tile / จัดการบัญชี`)
-                          }
-                          className="w-6 h-6 rounded-[8px] bg-[#362017] flex items-center justify-center text-[#FFF8E7] shrink-0 cursor-pointer"
-                          aria-label="เมนูจอนี้"
-                        >
-                          <MoreVertical className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-
-                      {/* Inner status strip */}
-                      <div
-                        className="rounded-[8px] px-2 py-1 text-[9.5px] truncate"
-                        style={{
-                          backgroundColor: meta.bg,
-                          color: meta.color,
-                          border: `1px solid ${meta.color}40`,
-                        }}
-                      >
-                        {bannerText}
-                      </div>
-
-                      {/* 16:9 full-bleed preview box (tap to open interactive viewer) */}
-                      <button
-                        type="button"
-                        onClick={() => setViewingPkg(clone.packageName)}
-                        className="relative aspect-[16/9] w-full rounded-[9px] bg-[#0A0604] overflow-hidden flex flex-col items-center justify-center gap-0.5 px-1 border border-[#C68B59]/20 cursor-pointer hover:border-[#E09145]/55 transition-colors"
-                      >
-                        {isPreviewPaused ? (
-                          <Pause className="w-5 h-5 text-[#FACC15]/80" />
-                        ) : (
-                          <Monitor
-                            className="w-5 h-5"
-                            style={{ color: `${meta.color}99` }}
-                          />
-                        )}
-                        <span className="font-mono text-[9px] text-[#D7C0AE] truncate max-w-full">
-                          {clone.packageName.split('.').pop()}
-                        </span>
-                        <span
-                          className="text-[8.5px]"
-                          style={{ color: isPreviewPaused ? '#FACC15' : '#A68974' }}
-                        >
-                          {isPreviewPaused
-                            ? 'พักภาพอยู่ (ลดภาระ)'
-                            : useVirtualDisplays && isActive
-                              ? 'แตะเพื่อควบคุมสด'
-                              : isActive
-                                ? 'แตะดูพรีวิวจอ'
-                                : 'ไม่ได้เปิดจอ'}
-                        </span>
-                      </button>
-
-                      {/* 4-line metrics block */}
-                      <div className="font-mono text-[9.5px] leading-[13px] space-y-0.5">
-                        <div className="text-[#FFF8E7] font-semibold truncate">
-                          {clone.userId || `Place ${clone.placeId || '-'}`}
-                        </div>
-                        <div className="text-[#D7C0AE]">
-                          {useVirtualDisplays ? `D${59 + idx}` : `S${idx + 1}`} •{' '}
-                          {clone.lastSignalSec !== null ? `${clone.lastSignalSec}s` : '-'}
-                        </div>
-                        <div className="text-[#E09145]">
-                          CPU {clone.cpuPercent !== undefined && isActive ? `${clone.cpuPercent.toFixed(1)}%` : '--%'}
-                        </div>
-                        <div className="text-[#A68974]">
-                          RAM {clone.ramMb !== undefined && clone.ramMb > 0 && isActive ? `${clone.ramMb} MB` : '-- MB'}
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            title={isFolded ? 'กางจอ' : 'พับจอ'}
+                            aria-label={isFolded ? 'กางจอ' : 'พับจอ'}
+                            onClick={() =>
+                              setFoldedPkgs((prev) => ({
+                                ...prev,
+                                [clone.packageName]: !prev[clone.packageName],
+                              }))
+                            }
+                            className={`w-[22px] h-[22px] rounded-[7px] flex items-center justify-center cursor-pointer ${
+                              isFolded
+                                ? 'bg-[#33261E] text-[#E09145]'
+                                : 'bg-[#362017] text-[#FFF8E7] hover:bg-[#43291E]'
+                            }`}
+                          >
+                            {isFolded ? (
+                              <Plus className="w-3 h-3" />
+                            ) : (
+                              <Minus className="w-3 h-3" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            title="ขยาย"
+                            aria-label="ขยาย"
+                            onClick={() => setViewingPkg(clone.packageName)}
+                            className="w-[22px] h-[22px] rounded-[7px] bg-[#362017] text-[#4ADE80] hover:bg-[#43291E] flex items-center justify-center cursor-pointer"
+                          >
+                            <Maximize2 className="w-2.5 h-2.5" />
+                          </button>
                         </div>
                       </div>
 
-                      {/* Bottom Stop/Start + Rejoin row */}
-                      <div className="grid grid-cols-2 gap-1.5 pt-0.5">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            isActive ? handleStopOne(clone.packageName) : handleRejoinOne(clone.packageName)
-                          }
-                          className={`h-[32px] rounded-[9px] text-[10.5px] font-bold cursor-pointer border ${
-                            isActive
-                              ? 'bg-[#362017] text-[#FFF8E7] border-[#C68B59]/40'
-                              : 'bg-[#173624] text-[#4ADE80] border-[#4ADE80]/45'
-                          }`}
-                        >
-                          {isActive ? 'Stop' : 'Start'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleRejoinOne(clone.packageName)}
-                          className="h-[32px] rounded-[9px] bg-[#B86B28] text-[#160D09] text-[10.5px] font-bold cursor-pointer hover:brightness-110"
-                        >
-                          Rejoin
-                        </button>
-                      </div>
+                      {!isFolded && (
+                        <div className="space-y-1.5 min-w-0">
+
+                          {/* Inner status strip */}
+                          <div
+                            className="rounded-[8px] px-2 py-1 text-[9.5px] truncate"
+                            style={{
+                              backgroundColor: meta.bg,
+                              color: meta.color,
+                              border: `1px solid ${meta.color}40`,
+                            }}
+                          >
+                            {bannerText}
+                          </div>
+
+                          {/* 16:9 full-bleed preview box (tap to open interactive viewer) */}
+                          <button
+                            type="button"
+                            onClick={() => setViewingPkg(clone.packageName)}
+                            className="relative aspect-[16/9] w-full rounded-[9px] bg-[#0A0604] overflow-hidden flex flex-col items-center justify-center gap-0.5 px-1 border border-[#C68B59]/20 cursor-pointer hover:border-[#E09145]/55 transition-colors"
+                          >
+                            {isPreviewPaused ? (
+                              <Pause className="w-5 h-5 text-[#FACC15]/80" />
+                            ) : (
+                              <Monitor
+                                className="w-5 h-5"
+                                style={{ color: `${meta.color}99` }}
+                              />
+                            )}
+                            <span className="font-mono text-[9px] text-[#D7C0AE] truncate max-w-full">
+                              {clone.packageName.split('.').pop()}
+                            </span>
+                            <span
+                              className="text-[8.5px]"
+                              style={{ color: isPreviewPaused ? '#FACC15' : '#A68974' }}
+                            >
+                              {isPreviewPaused
+                                ? 'พักภาพอยู่ (ลดภาระ)'
+                                : useVirtualDisplays && isActive
+                                  ? 'แตะเพื่อควบคุมสด'
+                                  : isActive
+                                    ? 'แตะดูพรีวิวจอ'
+                                    : 'ไม่ได้เปิดจอ'}
+                            </span>
+                          </button>
+
+                          {/* 4-line metrics block */}
+                          <div className="font-mono text-[9.5px] leading-[13px] space-y-0.5">
+                            <div className="text-[#FFF8E7] font-semibold truncate">
+                              {clone.userId || `Place ${clone.placeId || '-'}`}
+                            </div>
+                            <div className="text-[#D7C0AE]">
+                              {useVirtualDisplays ? `D${59 + idx}` : `S${idx + 1}`} •{' '}
+                              {clone.lastSignalSec !== null ? `${clone.lastSignalSec}s` : '-'}
+                            </div>
+                            <div className="text-[#E09145]">
+                              CPU {clone.cpuPercent !== undefined && isActive ? `${clone.cpuPercent.toFixed(1)}%` : '--%'}
+                            </div>
+                            <div className="text-[#A68974]">
+                              RAM {clone.ramMb !== undefined && clone.ramMb > 0 && isActive ? `${clone.ramMb} MB` : '-- MB'}
+                            </div>
+                          </div>
+
+                          {/* Bottom Stop/Start + Rejoin row */}
+                          <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                isActive ? handleStopOne(clone.packageName) : handleRejoinOne(clone.packageName)
+                              }
+                              className={`h-[32px] rounded-[9px] text-[10.5px] font-bold cursor-pointer border ${
+                                isActive
+                                  ? 'bg-[#362017] text-[#FFF8E7] border-[#C68B59]/40'
+                                  : 'bg-[#173624] text-[#4ADE80] border-[#4ADE80]/45'
+                              }`}
+                            >
+                              {isActive ? 'Stop' : 'Start'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRejoinOne(clone.packageName)}
+                              className="h-[32px] rounded-[9px] bg-[#B86B28] text-[#160D09] text-[10.5px] font-bold cursor-pointer hover:brightness-110"
+                            >
+                              Rejoin
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -2263,10 +2313,20 @@ export default function App() {
                     <div className="text-[10.5px] font-mono text-[#D7C0AE] truncate">
                       {autoSendOnRequest
                         ? 'เปิดอยู่ • ขอ N ใบ ส่งให้ N ใบเองทันที (ลบคิวหลังรับ)'
-                        : 'ปิดอยู่ • กดปุ่มส่งเองเมื่อต้องการ'}
+                        : 'ปิดอยู่ • ซิงก์ไปเครื่องรองแล้ว (ไม่ดึงคุกกี้เอง รอกดส่งให้)'}
                     </div>
                   </div>
-                  <ToggleSwitch checked={autoSendOnRequest} onChange={setAutoSendOnRequest} />
+                  <ToggleSwitch
+                    checked={autoSendOnRequest}
+                    onChange={(next) => {
+                      setAutoSendOnRequest(next);
+                      showToast(
+                        next
+                          ? 'เปิดส่งคุกกี้อัตโนมัติและซิงก์ไปเครื่องรองแล้ว'
+                          : 'ปิดส่งอัตโนมัติและซิงก์ไปเครื่องรองแล้ว — กดส่งเองเมื่อพร้อม'
+                      );
+                    }}
+                  />
                 </div>
 
                 {/* Start / Stop All Cloud Clones Toggle */}
@@ -3026,122 +3086,426 @@ export default function App() {
         </div>
       )}
 
-      {showApkInstaller && (
-        <div
-          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
-          onClick={() => setShowApkInstaller(false)}
-        >
+      {showApkInstaller && (() => {
+        const safeCount = Math.min(20, Math.max(1, Number(cloneCount) || 1));
+        const safeStart = Math.min(999, Math.max(1, Number(cloneStartIdx) || 1));
+        const maxIdx = safeStart + safeCount - 1;
+        const padW = maxIdx >= 100 ? 3 : 2;
+        const fmtSuffix = (n: number) => String(n).padStart(padW, '0');
+        const cleanPrefix = clonePkgPrefix.trim().replace(/\.+$/, '') || 'com.roblox.clon';
+        const cleanName = cloneAppPrefix.trim() || 'Roblox';
+        const previewPkg = `${cleanPrefix}${fmtSuffix(safeStart)}`;
+        const previewName = `${cleanName} ${fmtSuffix(safeStart)}`;
+
+        const previewApps = [
+          { label: 'Roblox', pkg: 'com.roblox.client', size: '185 MB', split: false },
+          { label: 'Roblox (Split Demo)', pkg: 'com.roblox.split', size: '92 MB', split: true },
+        ];
+
+        return (
           <div
-            className="w-full max-w-[380px] rounded-[20px] border border-[#C68B59]/45 bg-[#1B110D] p-4 space-y-3"
-            onClick={(e) => e.stopPropagation()}
+            className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+            onClick={() => setShowApkInstaller(false)}
           >
-            <div className="flex items-center gap-2">
-              <Download className="w-5 h-5 text-[#4ADE80]" />
-              <div className="text-[16px] font-bold text-[#FFF8E7]">ติดตั้งตัวโคลน</div>
-            </div>
-
-            <p className="text-[12px] leading-[17px] text-[#D7C0AE]">
-              เลือกไฟล์ .apk ในเครื่อง (เลือกพร้อมกันหลายไฟล์ได้) หรือวางลิงก์ดาวน์โหลดตรง ติดตั้งผ่าน Root (pm install -r -d)
-            </p>
-
-            <label className="w-full h-[46px] rounded-xl border border-[#4ADE80]/65 text-[#4ADE80] text-[13px] font-semibold flex items-center justify-center gap-2 cursor-pointer hover:bg-[#4ADE80]/10 transition-colors">
-              <FolderOpen className="w-4 h-4" />
-              <span>เลือกไฟล์ APK (ติดตั้งทั้งหมด)</span>
-              <input
-                type="file"
-                accept=".apk,application/vnd.android.package-archive"
-                multiple
-                className="hidden"
-                onChange={(e) => {
-                  const files = Array.from(e.target.files ?? []);
-                  if (files.length === 0) return;
-                  const msg = `พรีวิว: เตรียมติดตั้ง ${files.length} ไฟล์ (${files[0].name})${apkUninstallFirst ? ' • ลบตัวเก่าก่อนลงใหม่' : ''}${apkStopAndRescan ? ' • ปิดตัวโคลนและสแกนใหม่หลังติดตั้ง' : ''}`;
-                  setApkStatusText(msg);
-                  addLog('APK', msg);
-                  showToast(`พรีวิว: เลือก ${files.length} ไฟล์ APK แล้ว (ติดตั้งจริงบนแอป Android)`);
-                  e.target.value = '';
-                }}
-              />
-            </label>
-
-            <div className="space-y-1">
-              <label className="text-[11px] text-[#D7C0AE]">หรือวางลิงก์ APK (https://...)</label>
-              <input
-                type="url"
-                value={apkUrlInput}
-                onChange={(e) => setApkUrlInput(e.target.value)}
-                placeholder="https://example.com/app.apk"
-                className="w-full h-[42px] px-3 rounded-xl bg-[#2C1B13] border border-[#C68B59]/45 text-[13px] text-[#FFF8E7] placeholder:text-[#8E7360] outline-none focus:border-[#E09145]"
-              />
-            </div>
-
-            <label className="flex items-center gap-2 text-[12px] text-[#FFF8E7] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={apkStopAndRescan}
-                onChange={(e) => setApkStopAndRescan(e.target.checked)}
-                className="accent-[#4ADE80] w-4 h-4"
-              />
-              <span>ปิดตัวโคลนก่อนติดตั้ง + สแกนหาตัวโคลนหลังติดตั้ง</span>
-            </label>
-
-            <div className="space-y-1">
-              <label className="flex items-center gap-2 text-[12px] font-semibold cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={apkUninstallFirst}
-                  onChange={(e) => setApkUninstallFirst(e.target.checked)}
-                  className="accent-[#E09145] w-4 h-4"
-                />
-                <span className={apkUninstallFirst ? 'text-[#E09145]' : 'text-[#FFF8E7]'}>
-                  ลบตัวเก่าออกก่อน แล้วค่อยลงตัวใหม่
-                </span>
-              </label>
-              {apkUninstallFirst && (
-                <p className="pl-6 text-[11px] leading-[15px] text-[#D7C0AE]">
-                  ใช้เวลาอัปเดตแล้วลายเซ็น/เวอร์ชันชน (คุกกี้และข้อมูลล็อกอินเดิมของแพ็กเกจนั้นจะถูกลบ)
-                </p>
-              )}
-            </div>
-
-            {apkStatusText && (
-              <div className="rounded-xl border border-[#4ADE80]/35 bg-[#4ADE80]/10 px-3 py-2 text-[12px] text-[#FFF8E7]">
-                {apkStatusText}
+            <div
+              className="w-full max-w-[390px] max-h-[85vh] overflow-y-auto rounded-[20px] border border-[#C68B59]/45 bg-[#1B110D] p-4 space-y-3"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center gap-2">
+                {cloneModalTab === 'clone' ? (
+                  <Copy className="w-5 h-5 text-[#4ADE80]" />
+                ) : (
+                  <Download className="w-5 h-5 text-[#4ADE80]" />
+                )}
+                <div className="text-[16px] font-bold text-[#FFF8E7]">โคลน</div>
               </div>
-            )}
 
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setShowApkInstaller(false)}
-                className="px-4 py-2 rounded-xl text-[13px] text-[#A68974] hover:text-[#FFF8E7] cursor-pointer"
-              >
-                ปิด
-              </button>
-              <button
-                type="button"
-                disabled={!apkUrlInput.trim()}
-                onClick={() => {
-                  const trimmed = apkUrlInput.trim();
-                  if (!/^https?:\/\/\S+/i.test(trimmed)) {
-                    const err = 'ลิงก์ไม่ถูกต้อง (รองรับเฉพาะ http:// หรือ https://)';
-                    setApkStatusText(err);
-                    showToast(err);
-                    return;
-                  }
-                  const msg = `พรีวิว: ดาวน์โหลดจากลิงก์และติดตั้งผ่าน Root${apkUninstallFirst ? ' • ลบตัวเก่าก่อนลงใหม่' : ''}${apkStopAndRescan ? ' • ปิดและสแกนใหม่หลังติดตั้ง' : ''}`;
-                  setApkStatusText(msg);
-                  addLog('APK', msg);
-                  showToast('พรีวิว: บันทึกคำสั่งโหลดแล้ว (ติดตั้งจริงบนแอป Android)');
-                }}
-                className="px-4 py-2 rounded-xl text-[13px] font-bold bg-[#E09145] text-[#160D09] disabled:opacity-40 cursor-pointer"
-              >
-                โหลดและติดตั้ง
-              </button>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCloneModalTab('clone')}
+                  className={`py-2 rounded-xl border text-[12px] font-bold cursor-pointer transition-colors ${
+                    cloneModalTab === 'clone'
+                      ? 'bg-[#173624] border-[#4ADE80]/70 text-[#4ADE80]'
+                      : 'bg-[#2A1811] border-[#C68B59]/30 text-[#D7C0AE]'
+                  }`}
+                >
+                  โคลนแอป
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCloneModalTab('install')}
+                  className={`py-2 rounded-xl border text-[12px] font-bold cursor-pointer transition-colors ${
+                    cloneModalTab === 'install'
+                      ? 'bg-[#173624] border-[#4ADE80]/70 text-[#4ADE80]'
+                      : 'bg-[#2A1811] border-[#C68B59]/30 text-[#D7C0AE]'
+                  }`}
+                >
+                  ติดตั้ง APK
+                </button>
+              </div>
+
+              {cloneModalTab === 'clone' ? (
+                <div className="space-y-2.5">
+                  <p className="text-[11.5px] leading-[16px] text-[#D7C0AE]">
+                    เลือกไฟล์ .apk เดี่ยว หรือแอปที่ลงไว้ในเครื่อง ปรับแต่งแล้วเซ็นลายเซ็น v1/v2/v3 ใหม่อัตโนมัติ (จำลองในพรีวิว)
+                  </p>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="h-[40px] rounded-xl border border-[#4ADE80]/60 text-[#4ADE80] text-[12px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer hover:bg-[#4ADE80]/10">
+                      <FolderOpen className="w-3.5 h-3.5" />
+                      <span className="truncate">เลือกไฟล์ .apk</span>
+                      <input
+                        type="file"
+                        accept=".apk,application/vnd.android.package-archive"
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          const mb = Math.max(1, Math.round(file.size / (1024 * 1024)));
+                          const base = file.name.replace(/\.apk$/i, '');
+                          setCloneSourceLabel(`${file.name} (${mb} MB)`);
+                          setCloneSourcePkg(base);
+                          setCloneSourceIsSplit(false);
+                          setCloneAppPrefix(base.slice(0, 18) || 'Clone');
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                    <select
+                      aria-label="แอปในเครื่อง"
+                      value={cloneSourceIsSplit ? 'com.roblox.split' : 'com.roblox.client'}
+                      onChange={(e) => {
+                        const found = previewApps.find((a) => a.pkg === e.target.value);
+                        if (!found) return;
+                        setCloneSourceLabel(`${found.label} (${found.pkg} • ${found.size})`);
+                        setCloneSourcePkg(found.pkg);
+                        setCloneSourceIsSplit(found.split);
+                        setCloneAppPrefix(found.label.replace(' (Split Demo)', ''));
+                        setClonePkgPrefix(`${found.pkg}.clon`);
+                      }}
+                      className="h-[40px] px-2 rounded-xl bg-[#2C1B13] border border-[#E09145]/60 text-[12px] text-[#E09145] font-semibold outline-none"
+                    >
+                      {previewApps.map((a) => (
+                        <option key={a.pkg} value={a.pkg}>
+                          {a.label} {a.split ? '[Split]' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {cloneSourceLabel && (
+                    <div
+                      className={`rounded-xl border px-3 py-2 text-[11.5px] ${
+                        cloneSourceIsSplit
+                          ? 'bg-[#3D310E]/70 border-[#FACC15]/55 text-[#FACC15]'
+                          : 'bg-[#2A1811] border-[#C68B59]/35 text-[#FFF8E7]'
+                      }`}
+                    >
+                      <div className="font-bold truncate">{cloneSourceLabel}</div>
+                      <div className="text-[10.5px] opacity-85">
+                        {cloneSourceIsSplit
+                          ? `${cloneSourcePkg} • เป็น Split APK (รองรับเฉพาะไฟล์ .apk เดี่ยว)`
+                          : `${cloneSourcePkg} • พร้อมโคลน`}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-[#D7C0AE]">จำนวน (1-20)</label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={2}
+                        value={cloneCount}
+                        onChange={(e) => setCloneCount(e.target.value.replace(/\D/g, '').slice(0, 2))}
+                        onBlur={() => {
+                          const n = parseInt(cloneCount, 10);
+                          setCloneCount(String(Number.isFinite(n) ? Math.min(20, Math.max(1, n)) : 1));
+                        }}
+                        className="w-full h-[38px] px-3 rounded-xl bg-[#2C1B13] border border-[#C68B59]/45 text-[13px] text-[#FFF8E7] outline-none"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-[#D7C0AE]">เริ่มเลขที่</label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={3}
+                        value={cloneStartIdx}
+                        onChange={(e) => setCloneStartIdx(e.target.value.replace(/\D/g, '').slice(0, 3))}
+                        onBlur={() => {
+                          const n = parseInt(cloneStartIdx, 10);
+                          setCloneStartIdx(String(Number.isFinite(n) ? Math.min(999, Math.max(1, n)) : 1));
+                        }}
+                        className="w-full h-[38px] px-3 rounded-xl bg-[#2C1B13] border border-[#C68B59]/45 text-[13px] text-[#FFF8E7] outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-[#D7C0AE]">คำนำหน้าแพ็กเกจ (Package Prefix)</label>
+                    <input
+                      type="text"
+                      value={clonePkgPrefix}
+                      onChange={(e) => setClonePkgPrefix(e.target.value)}
+                      className="w-full h-[38px] px-3 rounded-xl bg-[#2C1B13] border border-[#C68B59]/45 text-[13px] font-mono text-[#FFF8E7] outline-none"
+                    />
+                    <div className="text-[10.5px] text-[#A68974]">ตัวอย่าง: {previewPkg}</div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-[#D7C0AE]">ชื่อแอปที่แสดง</label>
+                    <input
+                      type="text"
+                      value={cloneAppPrefix}
+                      onChange={(e) => setCloneAppPrefix(e.target.value)}
+                      className="w-full h-[38px] px-3 rounded-xl bg-[#2C1B13] border border-[#C68B59]/45 text-[13px] text-[#FFF8E7] outline-none"
+                    />
+                    <div className="text-[10.5px] text-[#A68974]">ตัวอย่าง: {previewName}</div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-[#D7C0AE]">versionName</label>
+                      <input
+                        type="text"
+                        value={cloneVerName}
+                        onChange={(e) => setCloneVerName(e.target.value)}
+                        className="w-full h-[36px] px-2.5 rounded-xl bg-[#2C1B13] border border-[#C68B59]/45 text-[12px] text-[#FFF8E7] outline-none"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-[#D7C0AE]">versionCode</label>
+                      <input
+                        type="number"
+                        value={cloneVerCode}
+                        onChange={(e) => setCloneVerCode(e.target.value)}
+                        className="w-full h-[36px] px-2.5 rounded-xl bg-[#2C1B13] border border-[#C68B59]/45 text-[12px] text-[#FFF8E7] outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <label className="flex items-center gap-2 text-[11.5px] text-[#FFF8E7] cursor-pointer">
+                    <input type="checkbox" checked={cloneFreeform} onChange={(e) => setCloneFreeform(e.target.checked)} className="accent-[#4ADE80] w-4 h-4" />
+                    <span>เปิดโหมดหน้าต่างลอย (resizeableActivity + ขนาดเริ่มต้น)</span>
+                  </label>
+                  {cloneFreeform && (
+                    <div className="space-y-2 pl-5">
+                      <div className="grid grid-cols-2 gap-2">
+                        <input
+                          type="number"
+                          value={cloneFreeformW}
+                          onChange={(e) => setCloneFreeformW(e.target.value)}
+                          placeholder="กว้าง dp"
+                          className="h-[34px] px-2.5 rounded-lg bg-[#2C1B13] border border-[#C68B59]/40 text-[12px] text-[#FFF8E7] outline-none"
+                        />
+                        <input
+                          type="number"
+                          value={cloneFreeformH}
+                          onChange={(e) => setCloneFreeformH(e.target.value)}
+                          placeholder="สูง dp"
+                          className="h-[34px] px-2.5 rounded-lg bg-[#2C1B13] border border-[#C68B59]/40 text-[12px] text-[#FFF8E7] outline-none"
+                        />
+                      </div>
+                      <label className="flex items-start gap-2 text-[11px] text-[#FFF8E7] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={cloneBlackTab}
+                          onChange={(e) => setCloneBlackTab(e.target.checked)}
+                          className="accent-[#4ADE80] w-3.5 h-3.5 mt-0.5"
+                        />
+                        <span>
+                          <span className="block">ใส่แท็บดำหัวหน้าต่างลอย (พับจอ / ขยาย / ปิด)</span>
+                          <span className="block text-[9.5px] text-[#A68974]">
+                            เปิดโหมดมืด + Freeform ให้แถบหัวหน้าต่างลอยเป็นสีดำ (ขึ้นกับรุ่น/ROM ของ Android)
+                          </span>
+                        </span>
+                      </label>
+                    </div>
+                  )}
+
+                  <label className="flex items-center gap-2 text-[11.5px] text-[#FFF8E7] cursor-pointer">
+                    <input type="checkbox" checked={cloneDisableTracking} onChange={(e) => setCloneDisableTracking(e.target.checked)} className="accent-[#4ADE80] w-4 h-4" />
+                    <span>ปิดตัวเสริม Analytics / Ads / Push ใน Manifest</span>
+                  </label>
+                  <label className="flex items-center gap-2 text-[11.5px] text-[#FFF8E7] cursor-pointer">
+                    <input type="checkbox" checked={cloneArm64Only} onChange={(e) => setCloneArm64Only(e.target.checked)} className="accent-[#4ADE80] w-4 h-4" />
+                    <span>เก็บเฉพาะ arm64-v8a (ลดขนาดไฟล์)</span>
+                  </label>
+                  <label className="flex items-center gap-2 text-[11.5px] text-[#E09145] font-semibold cursor-pointer">
+                    <input type="checkbox" checked={cloneInstallRoot} onChange={(e) => setCloneInstallRoot(e.target.checked)} className="accent-[#E09145] w-4 h-4" />
+                    <span>ติดตั้งทันทีผ่าน Root (ถ้าปิดจะบันทึกลง Downloads)</span>
+                  </label>
+                  {cloneInstallRoot && (
+                    <div className="space-y-1.5 pl-4">
+                      <label className="flex items-center gap-2 text-[11.5px] text-[#FFF8E7] cursor-pointer">
+                        <input type="checkbox" checked={cloneStopAndRescan} onChange={(e) => setCloneStopAndRescan(e.target.checked)} className="accent-[#4ADE80] w-4 h-4" />
+                        <span>ปิดจอเดิมก่อนลง + สแกนเข้ารีจอยอัตโนมัติ</span>
+                      </label>
+                      <label className="flex items-center gap-2 text-[11.5px] text-[#D7C0AE] cursor-pointer">
+                        <input type="checkbox" checked={cloneUninstallFirst} onChange={(e) => setCloneUninstallFirst(e.target.checked)} className="accent-[#E09145] w-4 h-4" />
+                        <span>ลบตัวเก่าก่อนถ้าแพ็กเกจชน</span>
+                      </label>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <p className="text-[12px] leading-[17px] text-[#D7C0AE]">
+                    เลือกไฟล์ .apk ในเครื่อง (เลือกพร้อมกันหลายไฟล์ได้) หรือวางลิงก์ดาวน์โหลดตรง ติดตั้งผ่าน Root (pm install -r -d)
+                  </p>
+
+                  <label className="w-full h-[46px] rounded-xl border border-[#4ADE80]/65 text-[#4ADE80] text-[13px] font-semibold flex items-center justify-center gap-2 cursor-pointer hover:bg-[#4ADE80]/10 transition-colors">
+                    <FolderOpen className="w-4 h-4" />
+                    <span>เลือกไฟล์ APK (ติดตั้งทั้งหมด)</span>
+                    <input
+                      type="file"
+                      accept=".apk,application/vnd.android.package-archive"
+                      multiple
+                      className="hidden"
+                      onChange={(e) => {
+                        const files = Array.from(e.target.files ?? []);
+                        if (files.length === 0) return;
+                        const msg = `พรีวิว: เตรียมติดตั้ง ${files.length} ไฟล์ (${files[0].name})${apkUninstallFirst ? ' • ลบตัวเก่าก่อนลงใหม่' : ''}${apkStopAndRescan ? ' • ปิดตัวโคลนและสแกนใหม่หลังติดตั้ง' : ''}`;
+                        setApkStatusText(msg);
+                        addLog('APK', msg);
+                        showToast(`พรีวิว: เลือก ${files.length} ไฟล์ APK แล้ว (ติดตั้งจริงบนแอป Android)`);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-[#D7C0AE]">หรือวางลิงก์ APK (https://...)</label>
+                    <input
+                      type="url"
+                      value={apkUrlInput}
+                      onChange={(e) => setApkUrlInput(e.target.value)}
+                      placeholder="https://example.com/app.apk"
+                      className="w-full h-[42px] px-3 rounded-xl bg-[#2C1B13] border border-[#C68B59]/45 text-[13px] text-[#FFF8E7] placeholder:text-[#8E7360] outline-none focus:border-[#E09145]"
+                    />
+                  </div>
+
+                  <label className="flex items-center gap-2 text-[12px] text-[#FFF8E7] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={apkStopAndRescan}
+                      onChange={(e) => setApkStopAndRescan(e.target.checked)}
+                      className="accent-[#4ADE80] w-4 h-4"
+                    />
+                    <span>ปิดตัวโคลนก่อนติดตั้ง + สแกนหาตัวโคลนหลังติดตั้ง</span>
+                  </label>
+
+                  <div className="space-y-1">
+                    <label className="flex items-center gap-2 text-[12px] font-semibold cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={apkUninstallFirst}
+                        onChange={(e) => setApkUninstallFirst(e.target.checked)}
+                        className="accent-[#E09145] w-4 h-4"
+                      />
+                      <span className={apkUninstallFirst ? 'text-[#E09145]' : 'text-[#FFF8E7]'}>
+                        ลบตัวเก่าออกก่อน แล้วค่อยลงตัวใหม่
+                      </span>
+                    </label>
+                    {apkUninstallFirst && (
+                      <p className="pl-6 text-[11px] leading-[15px] text-[#D7C0AE]">
+                        ใช้เวลาอัปเดตแล้วลายเซ็น/เวอร์ชันชน (คุกกี้และข้อมูลล็อกอินเดิมของแพ็กเกจนั้นจะถูกลบ)
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {apkStatusText && (
+                <div className="rounded-xl border border-[#4ADE80]/35 bg-[#4ADE80]/10 px-3 py-2 text-[12px] text-[#FFF8E7]">
+                  {apkStatusText}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowApkInstaller(false)}
+                  className="px-4 py-2 rounded-xl text-[13px] text-[#A68974] hover:text-[#FFF8E7] cursor-pointer"
+                >
+                  ปิด
+                </button>
+                {cloneModalTab === 'clone' ? (
+                  <button
+                    type="button"
+                    disabled={cloneSourceIsSplit || !cleanPrefix.includes('.')}
+                    onClick={() => {
+                      const tags = [
+                        cloneFreeform ? `Freeform ${cloneFreeformW}x${cloneFreeformH}dp` : '',
+                        cloneFreeform && cloneBlackTab ? 'แท็บดำ (พับ/ขยาย/ปิด)' : '',
+                        cloneDisableTracking ? 'ปิดตัวเสริม' : '',
+                        cloneArm64Only ? 'arm64' : '',
+                      ].filter(Boolean).join(' • ');
+                      if (cloneInstallRoot) {
+                        setShowBlackTab(cloneFreeform && cloneBlackTab);
+                        const created: PreviewClone[] = Array.from({ length: safeCount }, (_, i) => {
+                          const idx = safeStart + i;
+                          const pkg = `${cleanPrefix}${fmtSuffix(idx)}`;
+                          return {
+                            packageName: pkg,
+                            displayLabel: `${cleanName} ${fmtSuffix(idx)}`,
+                            placeId: defaultPlaceId || '2753915549',
+                            username: '',
+                            hasCookie: false,
+                            enabled: true,
+                            selectedForBatch: false,
+                            status: 'DISCONNECTED',
+                            lastSignalSec: null,
+                            rejoinCount: 0,
+                            cpuPercent: 0,
+                            ramMb: 0,
+                          };
+                        });
+                        setClones((prev) => {
+                          const existing = new Set(prev.map((p) => p.packageName));
+                          return [...prev, ...created.filter((c) => !existing.has(c.packageName))];
+                        });
+                      }
+                      const actionTxt = cloneInstallRoot ? 'โคลนและติดตั้ง' : 'บันทึก Downloads/IceCreamClones';
+                      const msg = `พรีวิว: ${actionTxt} ${safeCount} ตัว (${previewPkg}...) ${tags ? `• ${tags}` : ''}`;
+                      setApkStatusText(msg);
+                      addLog('CLONE', msg);
+                      showToast(msg);
+                    }}
+                    className="px-4 py-2 rounded-xl text-[13px] font-bold bg-[#4ADE80] text-[#160D09] disabled:opacity-40 cursor-pointer"
+                  >
+                    {cloneInstallRoot ? `เริ่มโคลน ${safeCount} ตัว` : `บันทึก APK ${safeCount} ตัว`}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={!apkUrlInput.trim()}
+                    onClick={() => {
+                      const trimmed = apkUrlInput.trim();
+                      if (!/^https?:\/\/\S+/i.test(trimmed)) {
+                        const err = 'ลิงก์ไม่ถูกต้อง (รองรับเฉพาะ http:// หรือ https://)';
+                        setApkStatusText(err);
+                        showToast(err);
+                        return;
+                      }
+                      const msg = `พรีวิว: ดาวน์โหลดจากลิงก์และติดตั้งผ่าน Root${apkUninstallFirst ? ' • ลบตัวเก่าก่อนลงใหม่' : ''}${apkStopAndRescan ? ' • ปิดและสแกนใหม่หลังติดตั้ง' : ''}`;
+                      setApkStatusText(msg);
+                      addLog('APK', msg);
+                      showToast('พรีวิว: บันทึกคำสั่งโหลดแล้ว (ติดตั้งจริงบนแอป Android)');
+                    }}
+                    className="px-4 py-2 rounded-xl text-[13px] font-bold bg-[#E09145] text-[#160D09] disabled:opacity-40 cursor-pointer"
+                  >
+                    โหลดและติดตั้ง
+                  </button>
+                )}
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

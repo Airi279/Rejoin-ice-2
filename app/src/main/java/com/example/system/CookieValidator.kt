@@ -118,7 +118,7 @@ object CookieValidator {
         if (c.startsWith(".ROBLOSECURITY=", ignoreCase = true)) {
             c = c.substringAfter("=").trim()
         }
-        if ((c.startsWith("\"") && c.endsWith("\"")) || (c.startsWith("'") && c.endsWith("'"))) {
+        if (c.length >= 2 && ((c.startsWith("\"") && c.endsWith("\"")) || (c.startsWith("'") && c.endsWith("'")))) {
             c = c.substring(1, c.length - 1).trim()
         }
         return c.replace(Regex("""\s+"""), "")
@@ -300,7 +300,7 @@ object CookieValidator {
                 }
 
                 HttpURLConnection.HTTP_FORBIDDEN -> {
-                    val body = readStreamSafe(conn.errorStream ?: conn.inputStream)
+                    val body = conn.errorStream?.let { readStreamSafe(it) }.orEmpty()
                     val lower = body.lowercase()
                     val isChallengeOrVerify = hasChallengeHeader ||
                         challengeBodyPatterns.any { it.containsMatchIn(lower) }
@@ -456,7 +456,7 @@ object CookieValidator {
             if (code == HttpURLConnection.HTTP_FORBIDDEN) {
                 val hasChallengeHeader = !econConn.getHeaderField("rblx-challenge-id").isNullOrBlank() ||
                     !econConn.getHeaderField("rblx-challenge-type").isNullOrBlank()
-                val lower = readStreamSafe(econConn.errorStream ?: econConn.inputStream).lowercase()
+                val lower = econConn.errorStream?.let { readStreamSafe(it) }.orEmpty().lowercase()
                 val isChallenge = hasChallengeHeader || challengeBodyPatterns.any { it.containsMatchIn(lower) }
                 val isBanned = bannedBodyPatterns.any { it.containsMatchIn(lower) }
                 if (isChallenge || isBanned) {

@@ -110,21 +110,33 @@ fun FolderInspectorDialog(
     var statusText by remember { mutableStateOf<String?>(null) }
     var previewTitle by remember { mutableStateOf<String?>(null) }
     var previewContent by remember { mutableStateOf<String?>(null) }
+    var loadJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
     fun loadDirectory(targetPath: String) {
         val trimmed = targetPath.trim()
+        loadJob?.cancel()
         pathInput = trimmed
         isLoading = true
         errorText = null
         statusText = null
-        scope.launch {
-            val res = FolderInspector.listDirectory(trimmed)
-            currentPath = res.path
-            pathInput = res.path
-            entries = res.entries
-            errorText = res.error
-            isLoading = false
+        val job = scope.launch {
+            try {
+                val res = FolderInspector.listDirectory(trimmed)
+                currentPath = res.path
+                pathInput = res.path
+                entries = res.entries
+                errorText = res.error
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                errorText = e.message ?: "โหลดโฟลเดอร์ไม่สำเร็จ"
+            } finally {
+                if (loadJob == null || !loadJob!!.isActive) {
+                    isLoading = false
+                }
+            }
         }
+        loadJob = job
     }
 
     LaunchedEffect(Unit) {

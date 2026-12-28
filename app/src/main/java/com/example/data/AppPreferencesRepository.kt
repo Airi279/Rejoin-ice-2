@@ -139,21 +139,32 @@ class AppPreferencesRepository(private val context: Context) {
             val rawAccounts = prefs[Keys.CLONE_ACCOUNTS]
             if (!rawAccounts.isNullOrBlank()) {
                 val parsed = parseAccountsOrNull(rawAccounts)
-                if (parsed != null && rawAccounts.contains("\"savedCookie\"") && !rawAccounts.contains("loc:v1:")) {
+                val needsMigration = parsed?.any { acc ->
+                    acc.savedCookie.isNotEmpty() && !CryptoVault.isLocalEncrypted(acc.savedCookie)
+                } == true
+                if (needsMigration && parsed != null) {
                     prefs[Keys.CLONE_ACCOUNTS] = encodeAccounts(parsed)
                 }
             }
             val rawVault = prefs[Keys.VAULT_ENTRIES]
             if (!rawVault.isNullOrBlank()) {
                 val parsed = parseVaultEntriesOrNull(rawVault)
-                if (parsed != null && !rawVault.contains("loc:v1:")) {
+                val needsMigration = parsed?.any { e ->
+                    (e.cookie.isNotEmpty() && !CryptoVault.isLocalEncrypted(e.cookie)) ||
+                        (e.password.isNotEmpty() && !CryptoVault.isLocalEncrypted(e.password))
+                } == true
+                if (needsMigration && parsed != null) {
                     prefs[Keys.VAULT_ENTRIES] = encodeVaultEntries(parsed)
                 }
             }
             val rawCloudVault = prefs[Keys.CLOUD_VAULT_ENTRIES]
             if (!rawCloudVault.isNullOrBlank()) {
                 val parsed = parseVaultEntriesOrNull(rawCloudVault)
-                if (parsed != null && !rawCloudVault.contains("loc:v1:")) {
+                val needsMigration = parsed?.any { e ->
+                    (e.cookie.isNotEmpty() && !CryptoVault.isLocalEncrypted(e.cookie)) ||
+                        (e.password.isNotEmpty() && !CryptoVault.isLocalEncrypted(e.password))
+                } == true
+                if (needsMigration && parsed != null) {
                     prefs[Keys.CLOUD_VAULT_ENTRIES] = encodeVaultEntries(parsed)
                 }
             }
@@ -264,12 +275,15 @@ class AppPreferencesRepository(private val context: Context) {
                 prefs[Keys.VAULT_ENTRIES_BACKUP] = raw
                 return@edit
             }
-            val localById = parsed.orEmpty().associateBy { it.id }
-            val merged = entries.map { remote ->
+            val localList = parsed.orEmpty()
+            val localById = localList.associateBy { it.id }
+            val remoteIds = entries.mapTo(mutableSetOf()) { it.id }
+            val mergedRemote = entries.map { remote ->
                 val local = localById[remote.id]
                 if (local != null && local.updatedAtMs > remote.updatedAtMs) local else remote
             }
-            prefs[Keys.VAULT_ENTRIES] = encodeVaultEntries(merged)
+            val localOnly = localList.filter { it.id !in remoteIds }
+            prefs[Keys.VAULT_ENTRIES] = encodeVaultEntries(mergedRemote + localOnly)
         }
     }
 

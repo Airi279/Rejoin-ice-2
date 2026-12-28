@@ -97,6 +97,8 @@ object AutoexecInstaller {
         hideCoreGuiAndReassert3d: Boolean = true
     ): String {
         val escapedPackage = defaultPackageName
+            .replace("\r", "")
+            .replace("\n", "")
             .replace("\\", "\\\\")
             .replace("\"", "\\\"")
             .trim()

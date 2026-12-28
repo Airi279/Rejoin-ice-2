@@ -50,7 +50,7 @@ import java.util.concurrent.atomic.AtomicReference
 object RootVirtualDisplayDaemon {
 
     const val DEFAULT_PORT = 18082
-    const val PROTOCOL_VERSION = "v19"
+    const val PROTOCOL_VERSION = "v20"
     const val BINDER_DESCRIPTOR = "com.example.system.IRootVirtualDisplaySurface"
     const val TX_ATTACH_SURFACE = 2 // IBinder.FIRST_CALL_TRANSACTION + 1
     const val TX_DETACH_SURFACE = 3 // IBinder.FIRST_CALL_TRANSACTION + 2
@@ -71,12 +71,17 @@ object RootVirtualDisplayDaemon {
     private const val DISPLAY_IME_POLICY_HIDE = 2
     private const val MIN_FRAME_ENCODE_INTERVAL_MS = 100L
     private const val CROP_REFRESH_TTL_MS = 6_500L
+    private const val IDLE_BUFFER_TTL_MS = 45_000L
+    private const val IDLE_BUFFER_SWEEP_INTERVAL_MS = 15_000L
 
     @Volatile
     private var authToken: String = ""
 
     @Volatile
     private var targetAppPkg: String = ""
+
+    @Volatile
+    private var activeServer: ServerSocket? = null
 
     private val running = AtomicBoolean(true)
     private val sessions = ConcurrentHashMap<String, DisplaySession>()
@@ -97,6 +102,18 @@ object RootVirtualDisplayDaemon {
     private val handlerThread = HandlerThread("ice_vdisp_frames").apply { start() }
     private val imageHandler = Handler(handlerThread.looper)
     private val directExecutor = Executor { cmd -> imageHandler.post(cmd) }
+    private val idleBufferSweepRunnable = object : Runnable {
+        override fun run() {
+            if (!running.get()) return
+            val nowMs = System.currentTimeMillis()
+            sessions.values.forEach { session ->
+                session.releaseCaptureBuffersIfIdle(nowMs)
+            }
+            if (running.get()) {
+                imageHandler.postDelayed(this, IDLE_BUFFER_SWEEP_INTERVAL_MS)
+            }
+        }
+    }
 
     private class DisplaySession(
         val key: String,
@@ -116,13 +133,73 @@ object RootVirtualDisplayDaemon {
         private val surfaceLock = Any()
         @Volatile
         private var attachedSurface: Surface? = null
+        @Volatile
+        private var surfacePaused: Boolean = false
         private var attachedDeathToken: IBinder? = null
         private var attachedDeathRecipient: IBinder.DeathRecipient? = null
         private var reusableRawBmp: Bitmap? = null
         private var reusableCropBmp: Bitmap? = null
         private var reusablePixels: IntArray? = null
         private var reusableRowBytes: ByteArray? = null
+        @Volatile
+        private var lastFrameRequestMs: Long = 0L
         private val reusableBaos = ByteArrayOutputStream(32 * 1024)
+
+        private fun releaseCaptureBuffersLocked() {
+            lastJpeg.set(null)
+            lastFrameCrop.set(null)
+            lastFrameMs.set(0L)
+            lastFrameRequestMs = 0L
+            try {
+                if (reusableRawBmp?.isRecycled == false) reusableRawBmp?.recycle()
+            } catch (_: Throwable) {
+            }
+            reusableRawBmp = null
+            try {
+                if (reusableCropBmp?.isRecycled == false) reusableCropBmp?.recycle()
+            } catch (_: Throwable) {
+            }
+            reusableCropBmp = null
+            reusablePixels = null
+            reusableRowBytes = null
+            runCatching { reusableBaos.reset() }
+        }
+
+        private fun releaseCaptureBuffers() {
+            synchronized(captureLock) {
+                releaseCaptureBuffersLocked()
+            }
+        }
+
+        fun releaseCaptureBuffersIfIdle(nowMs: Long, ttlMs: Long = IDLE_BUFFER_TTL_MS) {
+            val lastReq = lastFrameRequestMs
+            if (lastReq <= 0L || (nowMs - lastReq) < ttlMs) return
+            synchronized(captureLock) {
+                if (lastFrameRequestMs <= 0L || (nowMs - lastFrameRequestMs) < ttlMs) return
+                releaseCaptureBuffersLocked()
+            }
+        }
+
+        fun setSurfacePaused(paused: Boolean): Boolean = synchronized(surfaceLock) {
+            if (attachedSurface != null) {
+                // Never detach a live Direct GPU Surface while the user is actively viewing it
+                surfacePaused = false
+                return@synchronized false
+            }
+            if (surfacePaused == paused) {
+                if (paused) releaseCaptureBuffers()
+                return@synchronized true
+            }
+            val targetSurface = if (paused) null else imageReader.surface
+            val applied = applySurface(targetSurface)
+            if (applied) {
+                surfacePaused = paused
+                if (paused) {
+                    releaseCaptureBuffers()
+                }
+            }
+            applied
+        }
 
         fun canAttachDirectSurface(): Boolean = setSurfaceFn != null || virtualDisplay != null
 
@@ -153,6 +230,7 @@ object RootVirtualDisplayDaemon {
             val oldToken = attachedDeathToken
             val oldRecipient = attachedDeathRecipient
             attachedSurface = surface
+            surfacePaused = false
             attachedDeathToken = null
             attachedDeathRecipient = null
             if (oldToken != null && oldRecipient != null) {
@@ -174,6 +252,8 @@ object RootVirtualDisplayDaemon {
                     attachedDeathRecipient = recipient
                 }
             }
+            // Free CPU JPEG/Bitmap buffers while rendering directly to the viewer GPU Surface
+            releaseCaptureBuffers()
             true
         }
 
@@ -187,7 +267,7 @@ object RootVirtualDisplayDaemon {
             if (oldToken != null && oldRecipient != null) {
                 runCatching { oldToken.unlinkToDeath(oldRecipient, 0) }
             }
-            runCatching { applySurface(imageReader.surface) }
+            runCatching { applySurface(if (surfacePaused) null else imageReader.surface) }
             runCatching { oldSurface.release() }
         }
 
@@ -218,11 +298,12 @@ object RootVirtualDisplayDaemon {
         }
 
         fun captureLatestJpegWithCrop(quality: Int = 65): Pair<ByteArray, IntArray>? = synchronized(captureLock) {
-            // Skip ImageReader polling while a direct zero-copy GPU Surface is attached.
-            if (attachedSurface != null) {
+            // Skip ImageReader polling while a direct zero-copy GPU Surface is attached or surface is paused.
+            if (attachedSurface != null || surfacePaused) {
                 return@synchronized cachedFrameWithCrop()
             }
             val nowMs = System.currentTimeMillis()
+            lastFrameRequestMs = nowMs
             val prevMs = lastFrameMs.get()
             if (prevMs > 0L && (nowMs - prevMs) < MIN_FRAME_ENCODE_INTERVAL_MS) {
                 cachedFrameWithCrop()?.let { return@synchronized it }
@@ -347,24 +428,8 @@ object RootVirtualDisplayDaemon {
 
         fun close() {
             detachDirectSurface()
-            lastJpeg.set(null)
-            lastFrameCrop.set(null)
-            lastFrameMs.set(0L)
             cropRectByDisplay.remove(displayId)
-            synchronized(captureLock) {
-                try {
-                    if (reusableRawBmp?.isRecycled == false) reusableRawBmp?.recycle()
-                } catch (_: Throwable) {
-                }
-                reusableRawBmp = null
-                try {
-                    if (reusableCropBmp?.isRecycled == false) reusableCropBmp?.recycle()
-                } catch (_: Throwable) {
-                }
-                reusableCropBmp = null
-                reusablePixels = null
-                reusableRowBytes = null
-            }
+            releaseCaptureBuffers()
             try {
                 releaseFn()
             } catch (_: Throwable) {
@@ -405,6 +470,7 @@ object RootVirtualDisplayDaemon {
                     s.reuseAddress = true
                     s.bind(java.net.InetSocketAddress(loopbackIpv4, candidate), 64)
                     server = s
+                    activeServer = s
                     boundPort = candidate
                     break
                 } catch (be: java.net.BindException) {
@@ -417,6 +483,7 @@ object RootVirtualDisplayDaemon {
             val binderPushed = if (targetAppPkg.isNotEmpty()) pushBinderToApp(targetAppPkg) else false
             println("READY $PROTOCOL_VERSION $boundPort host=${loopbackIpv4.hostAddress} uid=${Os.getuid()} euid=${Os.geteuid()} sdk=${Build.VERSION.SDK_INT} ctx=${cachedSystemContext != null} binder=$binderPushed")
             System.out.flush()
+            imageHandler.postDelayed(idleBufferSweepRunnable, IDLE_BUFFER_SWEEP_INTERVAL_MS)
             while (running.get()) {
                 val client = try {
                     server.accept()
@@ -434,6 +501,7 @@ object RootVirtualDisplayDaemon {
             System.err.println("FATAL ${t.javaClass.simpleName}: ${t.message}")
             System.err.flush()
         } finally {
+            imageHandler.removeCallbacks(idleBufferSweepRunnable)
             sessions.values.forEach { it.close() }
             sessions.clear()
             try {
@@ -441,6 +509,7 @@ object RootVirtualDisplayDaemon {
             } catch (_: Throwable) {
             }
             try {
+                activeServer = null
                 server?.close()
             } catch (_: Throwable) {
             }
@@ -497,6 +566,9 @@ object RootVirtualDisplayDaemon {
                         return
                     }
                     val res = synchronized(createLock) {
+                        if (!running.get()) {
+                            return@synchronized "ERR shutting_down"
+                        }
                         val existing = sessions[key]
                         if (existing != null && existing.displayId > 0) {
                             if (existing.isAlive() && existing.width == w && existing.height == h && existing.dpi == dpi) {
@@ -512,15 +584,61 @@ object RootVirtualDisplayDaemon {
 
                 "DESTROY" -> {
                     val key = parts.getOrNull(1).orEmpty()
-                    val removed = sessions.remove(key)
+                    val removed = synchronized(createLock) {
+                        sessions.remove(key)
+                    }
                     removed?.close()
                     writeLine(output, "OK")
                 }
 
                 "DESTROY_ALL" -> {
-                    sessions.values.forEach { it.close() }
-                    sessions.clear()
+                    val toClose = synchronized(createLock) {
+                        val list = sessions.values.toList()
+                        sessions.clear()
+                        list
+                    }
+                    toClose.forEach { it.close() }
                     writeLine(output, "OK")
+                }
+
+                "PAUSE" -> {
+                    val key = parts.getOrNull(1).orEmpty()
+                    val session = sessions[key]
+                    if (session == null) {
+                        writeLine(output, "ERR no_session")
+                        return
+                    }
+                    val ok = session.setSurfacePaused(true)
+                    writeLine(output, if (ok) "OK" else "SKIP")
+                }
+
+                "RESUME" -> {
+                    val key = parts.getOrNull(1).orEmpty()
+                    val session = sessions[key]
+                    if (session == null) {
+                        writeLine(output, "ERR no_session")
+                        return
+                    }
+                    val ok = session.setSurfacePaused(false)
+                    writeLine(output, if (ok) "OK" else "SKIP")
+                }
+
+                "PAUSE_ALL" -> {
+                    val excludeKey = parts.getOrNull(1).orEmpty()
+                    var count = 0
+                    sessions.values.forEach { session ->
+                        if (excludeKey.isNotEmpty() && session.key == excludeKey) return@forEach
+                        if (session.setSurfacePaused(true)) count++
+                    }
+                    writeLine(output, "OK $count")
+                }
+
+                "RESUME_ALL" -> {
+                    var count = 0
+                    sessions.values.forEach { session ->
+                        if (session.setSurfacePaused(false)) count++
+                    }
+                    writeLine(output, "OK $count")
                 }
 
                 "FRAME" -> {
@@ -660,9 +778,17 @@ object RootVirtualDisplayDaemon {
 
                 "SHUTDOWN" -> {
                     writeLine(output, "OK")
-                    sessions.values.forEach { it.close() }
-                    sessions.clear()
-                    running.set(false)
+                    val toClose = synchronized(createLock) {
+                        running.set(false)
+                        val list = sessions.values.toList()
+                        sessions.clear()
+                        list
+                    }
+                    toClose.forEach { it.close() }
+                    try {
+                        activeServer?.close()
+                    } catch (_: Throwable) {
+                    }
                 }
 
                 else -> writeLine(output, "ERR unknown_cmd")
@@ -1572,11 +1698,28 @@ object RootVirtualDisplayDaemon {
 
     private fun execInput(vararg args: String): Boolean {
         val bin = if (java.io.File("/system/bin/input").exists()) "/system/bin/input" else "input"
+        var proc: Process? = null
         return try {
-            val cmd = arrayOf(bin) + args
-            val proc = Runtime.getRuntime().exec(cmd)
-            proc.waitFor() == 0
+            val pb = ProcessBuilder(listOf(bin) + args)
+                .redirectErrorStream(true)
+            val devNull = java.io.File("/dev/null")
+            if (devNull.exists()) {
+                pb.redirectOutput(devNull)
+            }
+            proc = pb.start()
+            runCatching { proc.outputStream.close() }
+            if (!devNull.exists()) {
+                runCatching { proc.inputStream.close() }
+            }
+            val finished = proc.waitFor(2L, java.util.concurrent.TimeUnit.SECONDS)
+            if (!finished) {
+                proc.destroyForcibly()
+                false
+            } else {
+                proc.exitValue() == 0
+            }
         } catch (_: Throwable) {
+            runCatching { proc?.destroyForcibly() }
             false
         }
     }
@@ -1672,7 +1815,7 @@ object RootVirtualDisplayDaemon {
                 TX_GET_SESSION_INFO -> {
                     val session = sessions[key]
                     if (session != null) {
-                        refreshWindowCropsIfNeeded(forceQuick = true)
+                        refreshWindowCropsIfNeeded(forceQuick = false)
                     }
                     reply?.writeNoException()
                     if (session == null) {
