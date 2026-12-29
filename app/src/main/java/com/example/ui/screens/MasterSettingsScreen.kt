@@ -336,7 +336,7 @@ fun MasterSettingsScreen(
                         RemoteSliderRow(
                             label = "เวลาตัดหลุด (Timeout)",
                             value = disconnectTimeoutDraft,
-                            range = 10..300,
+                            range = 45..300,
                             tag = "remote_disconnect_timeout",
                             onChange = { disconnectTimeoutDraft = it }
                         )
@@ -611,7 +611,7 @@ fun MasterSettingsScreen(
                                 onPushRemoteConfig(
                                     RemoteCloudConfig(
                                         checkIntervalSec = checkIntervalDraft.coerceIn(3, 120),
-                                        disconnectTimeoutSec = disconnectTimeoutDraft.coerceIn(10, 300),
+                                        disconnectTimeoutSec = disconnectTimeoutDraft.coerceIn(45, 300),
                                         launchDelaySec = launchDelayDraft.coerceIn(1, 60),
                                         autoTileWindows = autoTileDraft,
                                         autoLowGraphics = lowGraphicsDraft,

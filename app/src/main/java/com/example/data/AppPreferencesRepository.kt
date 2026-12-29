@@ -176,7 +176,7 @@ class AppPreferencesRepository(private val context: Context) {
             val current = readSettingsFromPrefs(prefs)
             val updated = transform(current)
             prefs[Keys.CHECK_INTERVAL_SEC] = updated.checkIntervalSec.coerceIn(3, 120)
-            prefs[Keys.DISCONNECT_TIMEOUT_SEC] = updated.disconnectTimeoutSec.coerceIn(10, 300)
+            prefs[Keys.DISCONNECT_TIMEOUT_SEC] = updated.disconnectTimeoutSec.coerceIn(45, 300)
             prefs[Keys.LAUNCH_DELAY_SEC] = updated.launchDelaySec.coerceIn(1, 60)
             prefs[Keys.CHECK_METHOD] = updated.checkMethod.storageKey
             prefs[Keys.COPY_FORMAT] = updated.copyFormat.storageKey
@@ -357,7 +357,7 @@ class AppPreferencesRepository(private val context: Context) {
     private fun readSettingsFromPrefs(prefs: Preferences): WatchdogSettings {
         return WatchdogSettings(
             checkIntervalSec = (prefs[Keys.CHECK_INTERVAL_SEC] ?: 10).coerceIn(3, 120),
-            disconnectTimeoutSec = (prefs[Keys.DISCONNECT_TIMEOUT_SEC] ?: 90).coerceIn(10, 300),
+            disconnectTimeoutSec = (prefs[Keys.DISCONNECT_TIMEOUT_SEC] ?: 90).coerceIn(45, 300),
             launchDelaySec = (prefs[Keys.LAUNCH_DELAY_SEC] ?: 5).coerceIn(1, 60),
             checkMethod = CheckMethod.fromKey(prefs[Keys.CHECK_METHOD]),
             customAutoexecPaths = parseStringList(prefs[Keys.CUSTOM_AUTOEXEC_PATHS]),
@@ -397,7 +397,7 @@ class AppPreferencesRepository(private val context: Context) {
             defaultPlaceId = prefs[Keys.DEFAULT_PLACE_ID] ?: "",
             defaultVipLink = prefs[Keys.DEFAULT_VIP_LINK] ?: "",
             followMaster = prefs[Keys.FOLLOW_MASTER] ?: true,
-            autoSendOnRequest = prefs[Keys.AUTO_SEND_ON_REQUEST] ?: true,
+            autoSendOnRequest = prefs[Keys.AUTO_SEND_ON_REQUEST] ?: false,
             lastAppliedRemoteConfigMs = prefs[Keys.LAST_APPLIED_REMOTE_CONFIG_MS] ?: 0L
         )
     }

@@ -564,7 +564,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateDisconnectTimeout(seconds: Int) {
         viewModelScope.launch {
-            repository.updateSettings { it.copy(disconnectTimeoutSec = seconds.coerceIn(10, 300)) }
+            repository.updateSettings { it.copy(disconnectTimeoutSec = seconds.coerceIn(45, 300)) }
         }
     }
 
@@ -1473,7 +1473,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         repository.updateSettings { current ->
                             current.copy(
                                 checkIntervalSec = remoteCfg.checkIntervalSec.coerceIn(3, 120),
-                                disconnectTimeoutSec = remoteCfg.disconnectTimeoutSec.coerceIn(10, 300),
+                                disconnectTimeoutSec = remoteCfg.disconnectTimeoutSec.coerceIn(45, 300),
                                 launchDelaySec = remoteCfg.launchDelaySec.coerceIn(1, 60),
                                 autoTileWindows = remoteCfg.autoTileWindows,
                                 autoLowGraphics = remoteCfg.autoLowGraphics,
@@ -1692,7 +1692,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             WatchdogRuntimeHub.setSyncStatusText("ซิงก์ล่าสุดแล้ว • $countLabel")
             if (showFeedback) emitMessage("ซิงก์ข้อมูลสำเร็จ ($countLabel)")
             if (s.deviceMode == DeviceMode.MASTER && s.autoSendOnRequest && hasCookieRequest) {
-                autoFulfillRequestedWorkers(s, workers)
+                val stillEnabled = repository.settingsFlow.first().autoSendOnRequest
+                if (stillEnabled) {
+                    autoFulfillRequestedWorkers(s, workers)
+                }
             }
         } else if (showFeedback) {
             val err = workersRes.exceptionOrNull()?.message
@@ -1748,6 +1751,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val assignedUpdates = mutableMapOf<String, Pair<String, String>>() // entryId -> (deviceName, placeId)
 
         for (worker in eligible) {
+            if (!repository.settingsFlow.first().autoSendOnRequest) break
             if (readyPool.isEmpty()) break
             val takeCount = minOf(worker.requestedSlots, readyPool.size)
             val batch = readyPool.take(takeCount).toList()
@@ -1755,6 +1759,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             var sent = 0
             for (entry in batch) {
+                if (!repository.settingsFlow.first().autoSendOnRequest) break
                 val effectivePlace = entry.placeId.ifBlank { defaultPlace }
                 val payload = entry.copy(
                     placeId = effectivePlace,
@@ -2370,7 +2375,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val cleanVip = config.defaultVipLink.trim().take(512)
             val stamped = config.copy(
                 checkIntervalSec = config.checkIntervalSec.coerceIn(3, 120),
-                disconnectTimeoutSec = config.disconnectTimeoutSec.coerceIn(10, 300),
+                disconnectTimeoutSec = config.disconnectTimeoutSec.coerceIn(45, 300),
                 launchDelaySec = config.launchDelaySec.coerceIn(1, 60),
                 defaultPlaceId = cleanPlace,
                 defaultVipLink = cleanVip,

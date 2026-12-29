@@ -209,7 +209,7 @@ data class RemoteCloudConfig(
     val customUserScript: String = "",
     val defaultPlaceId: String = "",
     val defaultVipLink: String = "",
-    val autoSendOnRequest: Boolean = true,
+    val autoSendOnRequest: Boolean = false,
     val updatedAtMs: Long = 0L
 )
 
@@ -254,7 +254,7 @@ data class WatchdogSettings(
     val defaultPlaceId: String = "",
     val defaultVipLink: String = "",
     val followMaster: Boolean = true,
-    val autoSendOnRequest: Boolean = true,
+    val autoSendOnRequest: Boolean = false,
     val lastAppliedRemoteConfigMs: Long = 0L
 ) {
     val isSyncConfigured: Boolean

@@ -543,8 +543,8 @@ fun SettingsScreen(
                     TimerSliderControl(
                         label = stringResource(R.string.settings_disconnect_timeout),
                         value = settings.disconnectTimeoutSec,
-                        range = 10..300,
-                        hint = "ค่าเริ่มต้น 90 วินาที",
+                        range = 45..300,
+                        hint = "ค่าเริ่มต้น 90 วินาที (ต่ำสุด 45 วิ • รอโหลด 180 วิ)",
                         testTagPrefix = "disconnect_timeout",
                         onValueChange = onDisconnectTimeoutChange
                     )

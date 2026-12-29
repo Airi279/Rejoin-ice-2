@@ -179,6 +179,7 @@ class WatchdogForegroundService : Service() {
     private val lastInvalidTargetCategory = java.util.concurrent.ConcurrentHashMap<String, VaultCategory>()
     private val processFirstSeenMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val cookieCheckThrottleMs = 60_000L
+    private val initialLoadGraceMs = 180_000L
     private val sysStatsMutex = Mutex()
     @Volatile
     private var lastSysStatsSampleMs = 0L
@@ -1010,10 +1011,14 @@ class WatchdogForegroundService : Service() {
                                     if (!activeRejoinPackages.contains(account.packageName) &&
                                         nowMs - lastAttempt >= autoRejoinCooldownMs
                                     ) {
+                                        val rt = WatchdogRuntimeHub.runtimeStates.value[account.packageName]
+                                        val effectiveTimeoutSec = settings.disconnectTimeoutSec.coerceIn(45, 300)
+                                        val waitingFirstHb = rt != null && rt.lastLaunchMs > 0L && rt.lastHeartbeatMs < rt.lastLaunchMs
                                         val reason = when {
                                             forcedDisconnectPackages.contains(account.packageName) -> "ได้รับสัญญาณ /disconnect"
                                             runningSnapshot?.contains(account.packageName) == false -> "ไม่พบโปรเซส"
-                                            else -> "ไม่มี Heartbeat เกิน ${settings.disconnectTimeoutSec} วิ"
+                                            waitingFirstHb -> "รอโหลดเกมเกิน ${maxOf(effectiveTimeoutSec, (initialLoadGraceMs / 1000L).toInt())} วิ"
+                                            else -> "ไม่มี Heartbeat เกิน $effectiveTimeoutSec วิ"
                                         }
                                         WatchdogRuntimeHub.addLog(
                                             account.packageName,
@@ -1186,13 +1191,17 @@ class WatchdogForegroundService : Service() {
         runningPackages: Set<String>? = null
     ): CloneStatus {
         val now = System.currentTimeMillis()
-        val timeoutMs = settings.disconnectTimeoutSec * 1000L
+        val timeoutMs = settings.disconnectTimeoutSec.coerceIn(45, 300) * 1000L
+        val initialLoadTimeoutMs = maxOf(timeoutMs, initialLoadGraceMs)
         val runtime = WatchdogRuntimeHub.runtimeStates.value[account.packageName]
         val lastHeartbeat = runtime?.lastHeartbeatMs ?: 0L
         val lastLaunch = runtime?.lastLaunchMs ?: 0L
 
-        val hbFresh = lastHeartbeat > 0L && (now - lastHeartbeat) <= timeoutMs
-        val recentlyLaunched = lastLaunch > 0L && (now - lastLaunch) <= timeoutMs
+        val hasHeartbeatSinceLaunch = lastHeartbeat > 0L && (lastLaunch == 0L || lastHeartbeat >= lastLaunch)
+        val launchGraceMs = if (hasHeartbeatSinceLaunch) timeoutMs else initialLoadTimeoutMs
+
+        val hbFresh = hasHeartbeatSinceLaunch && (now - lastHeartbeat) <= timeoutMs
+        val recentlyLaunched = lastLaunch > 0L && (now - lastLaunch) <= launchGraceMs
 
         val actualProcRunning = if (rooted) {
             runningPackages?.contains(account.packageName) ?: RootHelper.isProcessRunning(account.packageName)
@@ -1204,7 +1213,7 @@ class WatchdogForegroundService : Service() {
             CheckMethod.HYBRID -> actualProcRunning
         }
 
-        val launchedPastTimeout = lastLaunch > 0L && (now - lastLaunch) > timeoutMs
+        val launchedPastTimeout = lastLaunch > 0L && (now - lastLaunch) > launchGraceMs
         val pkg = account.packageName
 
         if (procRunning) {
@@ -1225,7 +1234,7 @@ class WatchdogForegroundService : Service() {
 
         val firstSeenMs = processFirstSeenMs[pkg] ?: now
         val inGracePeriod = recentlyLaunched ||
-            (procRunning && lastLaunch == 0L && (now - firstSeenMs) <= timeoutMs)
+            (procRunning && lastLaunch == 0L && (now - firstSeenMs) <= launchGraceMs)
 
         val needImmediateMissingCookieCheck =
             !hbFresh && rooted && account.activeVaultEntryId.isBlank()
@@ -1389,7 +1398,11 @@ class WatchdogForegroundService : Service() {
                     .getOrNull()
                     ?.autoSendOnRequest
             } else null
-            val allowAutoSwap = remoteAutoSend ?: settings.autoSendOnRequest
+            val allowAutoSwap = if (settings.followMaster) {
+                remoteAutoSend == true
+            } else {
+                settings.autoSendOnRequest
+            }
             if (remoteAutoSend != null && remoteAutoSend != settings.autoSendOnRequest) {
                 repository.updateSettings { it.copy(autoSendOnRequest = remoteAutoSend) }
             }
@@ -1598,7 +1611,7 @@ class WatchdogForegroundService : Service() {
                     repository.updateSettings { current ->
                         current.copy(
                             checkIntervalSec = remoteCfg.checkIntervalSec.coerceIn(3, 120),
-                            disconnectTimeoutSec = remoteCfg.disconnectTimeoutSec.coerceIn(10, 300),
+                            disconnectTimeoutSec = remoteCfg.disconnectTimeoutSec.coerceIn(45, 300),
                             launchDelaySec = remoteCfg.launchDelaySec.coerceIn(1, 60),
                             autoTileWindows = remoteCfg.autoTileWindows,
                             autoLowGraphics = remoteCfg.autoLowGraphics,
@@ -1719,25 +1732,42 @@ class WatchdogForegroundService : Service() {
             awaitingCookieDelivery = true
         }
 
-        // 3. Only check transient cookie deliveries when Worker actually requested cookies
+        // 3. Only check transient cookie deliveries when autoSendOnRequest is ON or an explicit DEPLOY command arrived
         if (rooted && awaitingCookieDelivery) {
-            val deliveries = FirebaseVaultClient.fetchDeliveriesForDevice(
-                baseUrl = settings.firebaseDbUrl,
-                passcode = settings.syncPasscode,
-                deviceId = deviceId
-            ).getOrDefault(emptyList())
-            if (deliveries.isNotEmpty()) {
-                for (entry in deliveries) {
-                    val applied = applyDeliveredEntryToFreeSlot(entry, settings, deviceName)
-                    if (applied) {
-                        FirebaseVaultClient.deleteDelivery(settings.firebaseDbUrl, settings.syncPasscode, deviceId, entry.id)
-                    } else {
-                        break
+            val allowAutoDelivery = if (sawDeployCommand) {
+                true
+            } else if (settings.followMaster) {
+                val remoteAutoSend = FirebaseVaultClient.fetchRemoteConfig(settings.firebaseDbUrl, settings.syncPasscode)
+                    .getOrNull()
+                    ?.autoSendOnRequest
+                if (remoteAutoSend != null && remoteAutoSend != settings.autoSendOnRequest) {
+                    repository.updateSettings { it.copy(autoSendOnRequest = remoteAutoSend) }
+                }
+                remoteAutoSend == true
+            } else {
+                settings.autoSendOnRequest
+            }
+            if (!allowAutoDelivery) {
+                awaitingCookieDelivery = false
+            } else {
+                val deliveries = FirebaseVaultClient.fetchDeliveriesForDevice(
+                    baseUrl = settings.firebaseDbUrl,
+                    passcode = settings.syncPasscode,
+                    deviceId = deviceId
+                ).getOrDefault(emptyList())
+                if (deliveries.isNotEmpty()) {
+                    for (entry in deliveries) {
+                        val applied = applyDeliveredEntryToFreeSlot(entry, settings, deviceName)
+                        if (applied) {
+                            FirebaseVaultClient.deleteDelivery(settings.firebaseDbUrl, settings.syncPasscode, deviceId, entry.id)
+                        } else {
+                            break
+                        }
                     }
                 }
-            }
-            if (requestedSlots == 0 && !sawDeployCommand) {
-                awaitingCookieDelivery = false
+                if (requestedSlots == 0 && !sawDeployCommand) {
+                    awaitingCookieDelivery = false
+                }
             }
         }
 
@@ -2414,6 +2444,8 @@ class WatchdogForegroundService : Service() {
             return false
         }
         lastLaunchAttemptMs[pkg] = nowMs
+        lastCookieCheckMs.remove(pkg)
+        lastCookieCheckResult.remove(pkg)
         try {
             var targetVirtualDisplayId: Int? = null
             if (settings.useVirtualDisplays && rooted && WatchdogRuntimeHub.virtualDisplayIds.value.isEmpty()) {

@@ -353,7 +353,7 @@ object FirebaseVaultClient {
         runCatching {
             val payload = JSONObject()
                 .put("checkIntervalSec", config.checkIntervalSec.coerceIn(3, 120))
-                .put("disconnectTimeoutSec", config.disconnectTimeoutSec.coerceIn(10, 300))
+                .put("disconnectTimeoutSec", config.disconnectTimeoutSec.coerceIn(45, 300))
                 .put("launchDelaySec", config.launchDelaySec.coerceIn(1, 60))
                 .put("autoTileWindows", config.autoTileWindows)
                 .put("autoLowGraphics", config.autoLowGraphics)
@@ -401,7 +401,7 @@ object FirebaseVaultClient {
             val optDefault = if (hasExplicitUltra) legacyUltra else false
             RemoteCloudConfig(
                 checkIntervalSec = obj.optInt("checkIntervalSec", 10).coerceIn(3, 120),
-                disconnectTimeoutSec = obj.optInt("disconnectTimeoutSec", 90).coerceIn(10, 300),
+                disconnectTimeoutSec = obj.optInt("disconnectTimeoutSec", 90).coerceIn(45, 300),
                 launchDelaySec = obj.optInt("launchDelaySec", 5).coerceIn(1, 60),
                 autoTileWindows = obj.optBoolean("autoTileWindows", true),
                 autoLowGraphics = obj.optBoolean("autoLowGraphics", true),
@@ -427,7 +427,7 @@ object FirebaseVaultClient {
                 customUserScript = obj.optString("customUserScript", ""),
                 defaultPlaceId = obj.optString("defaultPlaceId", "").filter { it.isDigit() }.take(32),
                 defaultVipLink = obj.optString("defaultVipLink", "").trim().take(512),
-                autoSendOnRequest = obj.optBoolean("autoSendOnRequest", true),
+                autoSendOnRequest = obj.optBoolean("autoSendOnRequest", false),
                 updatedAtMs = obj.optLong("updatedAtMs", 0L)
             )
         }
